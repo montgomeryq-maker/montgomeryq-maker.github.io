@@ -42,7 +42,7 @@ function frame(now){
  [...$('smoke').children].forEach((p,i)=>{let q=t-i*.016;if(q<0){p.style.opacity=0;return}let spread=(i%2?1:-1)*(4+(i%7)*1.4);p.style.left=(43+spread*q+Math.sin(i*2.4)*3)+'%';p.style.top=(85-Math.abs(Math.cos(i*3))*q*9+(i%4)*2)+'%';p.style.transform='scale('+(.25+q*.75)+')';p.style.opacity=Math.max(0,.94-q*.14)});
  $('space').style.opacity=Math.max(0,(t-2.5)/.7);$('status').textContent=t<1.05?'Ignition sequence…':'Liftoff!'}
  if(t>=2.5){
- const fly=$('fly'),rx=33,ry=37,entry=3.85,period=4.2,end=entry+period,velocity=rx*4*Math.PI/period;let x,y,dx,dy,scale=1,depth=9;
+ const fly=$('fly'),rx=33,ry=37,entry=3.85,period=2.1,end=entry+period,velocity=rx*2*Math.PI/period;let x,y,dx,dy,scale=1,depth=9;
  if(t<entry){
   const u=Math.max(0,(t-2.5)/(entry-2.5)),v=1-u;
   // Cubic approach: concealed behind the planet, growing into the orbit.
@@ -53,7 +53,7 @@ function frame(now){
   dy=3*v*v*(p1[1]-p0[1])+6*v*u*(p2[1]-p1[1])+3*u*u*(p3[1]-p2[1]);
   scale=.045+.955*u*u*(3-2*u);depth=7;
  }else if(t<=end){
-  let angle=-Math.PI/2+(t-entry)/period*Math.PI*4;x=50+rx*Math.cos(angle);y=50+ry*Math.sin(angle);dx=-rx*Math.sin(angle);dy=ry*Math.cos(angle);
+  let angle=-Math.PI/2+(t-entry)/period*Math.PI*2;x=50+rx*Math.cos(angle);y=50+ry*Math.sin(angle);dx=-rx*Math.sin(angle);dy=ry*Math.cos(angle);
  }else{
   let dt=t-end;x=50+velocity*dt+24*dt*dt;y=13-29*dt*dt;dx=velocity+48*dt;dy=-58*dt;scale=Math.max(.02,1-dt/1.1);
  }
@@ -61,7 +61,7 @@ function frame(now){
  $('flame').style.display='block';fly.style.cssText='left:'+x+'%;top:'+y+'%;width:'+(8*scale)+'%;height:'+(18*scale)+'%;z-index:'+depth+';transform:translate(-50%,-50%) rotate('+rot+'deg)';
  if(t>=3.2)$('space').style.opacity=1;
  if(t>=entry)$('status').textContent=t<=end?'Orbital maneuver':'Slingshot to deep space';
- if(t>=9.05){$('final').style.display='grid';$('status').textContent='Mission accomplished.';return}
+ if(t>=end+1){$('final').style.display='grid';$('status').textContent='Mission accomplished.';return}
  }raf=requestAnimationFrame(frame)}
  raf=requestAnimationFrame(frame)};
 })().catch(e=>{console.error(e);document.getElementById("status").textContent="Could not load artwork. Please refresh."});</script></body></html>
