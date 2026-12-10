@@ -65,7 +65,7 @@
    .jive-copy{max-width:800px;margin:24px 0 32px}.jive-copy h3{font-size:24px;letter-spacing:-.03em;margin:24px 0 10px}.jive-copy p{color:var(--muted);font-size:17px}.jive-gallery{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px;align-items:start}.jive-gallery figure{margin:0;background:#e9ebe7;border-radius:10px;overflow:hidden}.jive-gallery figure:first-child{grid-column:1/-1}.jive-gallery img{display:block;width:100%;height:auto}.jive-gallery a{display:block}@media(max-width:700px){.jive-gallery{grid-template-columns:1fr}}
 
 .wrap{max-width:1240px;padding:0 36px}.brand a{color:inherit;text-decoration:none}body{background:#faf9f6}header{padding:26px 0}.intro{padding:90px 0 76px;max-width:960px}.intro h1{font-size:clamp(45px,6.7vw,88px);font-weight:600;letter-spacing:-.06em}.work-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:46px 26px;margin:24px 0 90px}.work-card{display:block;text-decoration:none;color:inherit}.thumb{aspect-ratio: 1.55;background:#e9e9e4;overflow:hidden;display:flex;justify-content:center;align-items:flex-start}.thumb img{width:100%;height:auto;display:block;transition:transform .25s}.thumb.email img{width:53%;margin-top:22px;box-shadow:0 4px 24px #0002}.work-card:hover img{transform:scale(1.025)}.work-card h2{font-size:26px;letter-spacing:-.04em;margin:13px 0 2px}.work-card p{margin:0;color:var(--muted);font-size:14px}.work-card .outcome{color:var(--accent);margin-top:5px;font-weight:600}.home-section{border-top:1px solid var(--line);padding:48px 0 65px}.home-section h2{font-size:36px;letter-spacing:-.045em;margin:10px 0}.home-section p{max-width:720px;font-size:19px;color:var(--muted)}.contact-links a,.back{color:var(--ink);text-underline-offset:4px}.contact-links{display:flex;gap:22px;flex-wrap:wrap}.back{display:inline-block;margin:30px 0 0;font-size:14px}.case-nav{display:flex;justify-content:space-between;gap:20px;border-top:1px solid var(--line);padding:25px 0 50px}.case-nav a{color:var(--ink)}.project{padding-top:35px;border-top:0}@media(max-width:700px){.wrap{padding:0 20px}.work-grid{grid-template-columns:1fr;gap:30px}.intro{padding:65px 0 45px}.brand{font-size:16px}nav a{font-size:13px;margin-left:10px}}@media(prefers-reduced-motion:reduce){.thumb img{transition:none}}
-</style>
+.dedup-part{overflow:hidden;position:relative;width:100%;background:#f4efe2}.dedup-top{aspect-ratio:1440/5740}.dedup-bottom{aspect-ratio:1440/314}.dedup-bottom img{position:absolute;bottom:0;left:0}</style>
 </head>
 <body>
 <div class="wrap">
@@ -103,11 +103,11 @@
   <footer>© <span id="year"></span> Paul Browning</footer>
 </div>
 <script>document.getElementById("year").textContent=new Date().getFullYear();</script><script>const storyScreen=document.getElementById('stories-screen');
-  const storyImage=document.getElementById('stories-image');
+  const storyImage=document.getElementById('stories-image'); const dedup=document.createElement("div"); dedup.hidden=true; dedup.innerHTML='<div class="dedup-part dedup-top"><img alt="Featured Stories and Explore All Stories" src="images/stories-of-us/website2.png"></div><div class="dedup-part dedup-bottom"><img alt="Website footer" src="images/stories-of-us/website2.png"></div>'; storyScreen.append(dedup);
   const storyButtons=[...document.querySelectorAll('[data-story-page]')];
   storyButtons.forEach(b=>b.addEventListener('click',()=>{
     const page=Number(b.dataset.storyPage);
-    storyImage.src=page===4 ? "images/stories-of-us/email.jpg" : `images/stories-of-us/website${page}.png`;
+    storyImage.hidden=page===2; dedup.hidden=page!==2; storyImage.style.display=page===2?"none":"block"; storyImage.src=page===4 ? "images/stories-of-us/email.jpg" : `images/stories-of-us/website${page}.png`;
     storyImage.alt=page===4 ? "Stories of US campaign email design" : `Stories of US website page ${page}`;
     storyScreen.scrollTop=0;
     storyButtons.forEach(btn=>btn.setAttribute('aria-pressed',String(btn===b)));
