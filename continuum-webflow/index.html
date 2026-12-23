@@ -73,7 +73,7 @@ function renderArt(canvas,f,s,measureOnly=false){canvas.width=f.w;canvas.height=
 ctx.fillStyle=bg;ctx.fillRect(0,0,W,H);
 let stacked=s.layout==='stack'||f.key==='mobile'||f.key==='tablet'||f.key==='social',ratio=W/H;
 const logoSize=Math.max(14,W*.0185),logoWidth=logoSize*1080/181,officialLogo=logoImages[logoKey(s)];if(officialLogo)ctx.drawImage(officialLogo,m,m,logoWidth,logoSize);font(ctx,Math.max(10,W*.011),600);ctx.fillStyle=fg;const topLabel='SOURCE / LAUNCH CONCEPT',labelWidth=ctx.measureText(topLabel).width;ctx.textAlign='right';ctx.fillText(topLabel,W-m,m);ctx.textAlign='left';
-let tw=stacked?W-2*m:W*.55-m,top=stacked?H*.13:(f.key==='wide'?H*.17:H*.22);
+let tw=stacked?W-2*m:W*.55-m,top=Math.max(stacked?H*.13:(f.key==='wide'?H*.17:H*.22),m+logoSize*2+H*.009);
 const off=s.offsets[f.key]||{x:0,y:0},tx=m+off.x*W,ty=top+off.y*H;
 let headSize=(stacked?W*.09:W*(f.key==='wide'?.057:.075))*s.scale/100;
 let bodySize=stacked?Math.max(16,W*.033):Math.max(17,W*.018),ctaSize=Math.max(13,W*.018),head=textBlock(ctx,s.headline,tx,ty,tw,headSize,600,fgText,1.04);
