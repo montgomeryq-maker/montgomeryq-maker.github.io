@@ -125,3 +125,154 @@ inspectSvgSource=raw=>{
 analyze=()=>audit(previous());
 if($('safeMargin')&&typeof $('assetContext')?.onchange==='function')$('safeMargin').onchange=()=>$('assetContext').onchange();
 })();
+
+/* Locally executed OCR for flattened or partially flattened artwork.
+   Only text geometry is inferred; OCR does not identify font families. */
+globalThis.biParseOCR=function(tsv){
+ const groups=new Map();for(const row of String(tsv||'').split(/\r?\n/).slice(1)){
+  const a=row.split('\t');if(a.length<12||a[0]!=='5')continue;
+  const label=a.slice(11).join('\t').trim(),confidence=Number(a[10]),[x,y,w,h]=a.slice(6,10).map(Number);
+  if(!label||confidence<35||!w||!h)continue;const k=a.slice(1,5).join(':');
+  if(!groups.has(k))groups.set(k,[]);groups.get(k).push({label,confidence,x,y,w,h});
+ }
+ return [...groups.values()].map(g=>{let x=Math.min(...g.map(t=>t.x)),y=Math.min(...g.map(t=>t.y)),r=Math.max(...g.map(t=>t.x+t.w)),b=Math.max(...g.map(t=>t.y+t.h));return {label:g.map(t=>t.label).join(' '),confidence:g.reduce((n,t)=>n+t.confidence,0)/g.length,box:{x,y,w:r-x,h:b-y}}}).filter(t=>t.label.length>=4&&t.confidence>=55);
+};
+(()=>{
+ let workerPromise=null,chain=Promise.resolve();
+ globalThis.biOCR=function(target){
+  if(!globalThis.Tesseract)return Promise.resolve({unavailable:true});
+  const task=async()=>{try{
+   if(!workerPromise)workerPromise=globalThis.Tesseract.createWorker('eng',1,{workerPath:'https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/worker.min.js',logger:()=>{}});
+   const w=await workerPromise;await w.setParameters({tessedit_pageseg_mode:'11'});
+   const result=await w.recognize(target,{}, {tsv:true});return {lines:globalThis.biParseOCR(result.data.tsv)};
+  }catch(e){workerPromise=null;return {unavailable:true}}};
+  const result=chain.then(task);chain=result.catch(()=>{});return result;
+ };
+})();
+/* General design-quality review: keep subjective judgments unscored. */
+(()=>{
+'use strict';
+const before=analyze, scoreBefore=getScore, renderBefore=typeof renderAll==="function"?renderAll:null;
+const rules={hierarchy:'Heading spacing & hierarchy',edgeInk:'Text clipping & edge safety',obstruction:'Content obstruction',cta:'CTA sizing & alignment',relevance:'Imagery & secondary identity',qr:'QR destination & quiet zone'};
+Object.assign(ruleNames,rules);
+function set(r,id,status,evidence,fix,source,boxes=[]){
+ const entry={id,name:ruleNames[id],status,evidence,fix,source,boxes,weight:r.find(x=>x.id===id)?.weight??0};
+ const i=r.findIndex(x=>x.id===id);if(i<0)r.push(entry);else r[i]=entry;
+}
+const mat=(a,b)=>[a[0]*b[0]+a[2]*b[1],a[1]*b[0]+a[3]*b[1],a[0]*b[2]+a[2]*b[3],a[1]*b[2]+a[3]*b[3],a[0]*b[4]+a[2]*b[5]+a[4],a[1]*b[4]+a[3]*b[5]+a[5]];
+function bounds(p,v){const m=mat(v,p.matrix),[l,t,r,b]=p.bounds,pts=[[l,t],[l,b],[r,t],[r,b]].map(([x,y])=>[x*m[0]+y*m[2]+m[4],x*m[1]+y*m[3]+m[5]]),xs=pts.map(p=>p[0]),ys=pts.map(p=>p[1]);return {x:Math.min(...xs),y:Math.min(...ys),w:Math.max(...xs)-Math.min(...xs),h:Math.max(...ys)-Math.min(...ys)}}
+const area=b=>b.w*b.h, intersect=(a,b)=>Math.max(0,Math.min(a.x+a.w,b.x+b.w)-Math.max(a.x,b.x))*Math.max(0,Math.min(a.y+a.h,b.y+b.h)-Math.max(a.y,b.y));
+const union=bs=>{const x=Math.min(...bs.map(b=>b.x)),y=Math.min(...bs.map(b=>b.y));return{x,y,w:Math.max(...bs.map(b=>b.x+b.w))-x,h:Math.max(...bs.map(b=>b.y+b.h))-y}};
+const delta=(a,b)=>Math.hypot(...a.map((v,i)=>v-b[i]));
+function at(im,x,y){x=Math.round(x);y=Math.round(y);if(x<0||y<0||x>=im.width||y>=im.height)return null;let k=(y*im.width+x)*4;return Array.from(im.data.slice(k,k+3))}
+function qrCheck(r,im){
+ if(!asset.qrAudit){
+  if(typeof globalThis.jsQR!=='function')asset.qrAudit={unavailable:true};
+  else try{
+   let out=[],data=new Uint8ClampedArray(im.data);
+   for(let n=0;n<5;n++){
+    const q=globalThis.jsQR(data,im.width,im.height,{inversionAttempts:'attemptBoth'});if(!q)break;
+    const p=q.location,tl=p.topLeftCorner,tr=p.topRightCorner,bl=p.bottomLeftCorner,br=p.bottomRightCorner,modules=17+4*q.version;
+    if(!modules||!tl||!tr||!bl||!br)break;
+    const corners=[tl,tr,bl,br],b=union(corners.map(c=>({x:c.x,y:c.y,w:0,h:0}))),coord=(u,v)=>({x:tl.x*(1-u)*(1-v)+tr.x*u*(1-v)+bl.x*(1-u)*v+br.x*u*v,y:tl.y*(1-u)*(1-v)+tr.y*u*(1-v)+bl.y*(1-u)*v+br.y*u*v});
+    // QR quiet zone is four modules on each side. Sample the entire ring
+    // at half-module resolution, not just the overall white-space bounding box.
+    let total=0,bad=0,clipped=0;const quiet=4;
+    for(let y=-quiet+.25;y<modules+quiet;y+=.5)for(let x=-quiet+.25;x<modules+quiet;x+=.5){
+     if(x>=0&&x<modules&&y>=0&&y<modules)continue;
+     let pt=coord(x/modules,y/modules),c=at(im,pt.x,pt.y);total++;if(!c){clipped++;continue}
+     if(Math.min(...c)<220||Math.max(...c)-Math.min(...c)>25)bad++;
+    }
+    let payload=String(q.data||''),host='';try{let u=new URL(payload);if(['https:','http:'].includes(u.protocol))host=u.hostname.toLowerCase()}catch{}
+    const expected=host==='webflow.com'||host.endsWith('.webflow.com');
+    out.push({payload,host,expected,b,bad:bad/total,clipped:clipped/total});
+    // Mask the detected code in a copy only; never change the original artwork.
+    for(let y=Math.max(0,Math.floor(b.y-3));y<Math.min(im.height,Math.ceil(b.y+b.h+3));y++)for(let x=Math.max(0,Math.floor(b.x-3));x<Math.min(im.width,Math.ceil(b.x+b.w+3));x++){let k=(y*im.width+x)*4;data[k]=data[k+1]=data[k+2]=data[k+3]=255}
+   }asset.qrAudit={out};
+  }catch(e){asset.qrAudit={unavailable:true}}
+ }
+ const a=asset.qrAudit;
+ if(a.unavailable){set(r,'qr','review','QR decoder unavailable; no destination or clearance verified.','Scan any QR code and verify a four-module quiet zone.','Local QR decoding');return}
+ if(!a.out.length)return; // absence of a decode is not proof of no code
+ const bad=a.out.some(q=>q.bad>.025||q.clipped>0),other=a.out.some(q=>!q.expected);
+ const msg=a.out.map(q=>'Decoded: '+q.payload.slice(0,1000)+' · '+(q.host?'domain '+q.host:'non-web or unrecognized payload')+' · '+(q.bad>.025||q.clipped>0?'four-module quiet zone interrupted or clipped':'four-module light quiet zone appears clear')+(!q.expected?' · verify unexpected destination':'')).join(' | ');
+ set(r,'qr',bad?'fail':other?'review':'pass',msg,'Keep at least four modules of uninterrupted quiet space; confirm the destination is intentional. Do not open unknown links automatically.','Local QR decode + sampled quiet zone; destination not visited',a.out.map(q=>q.b));
+}
+function design(r){
+ if(!asset||asset.kind==='demo'||$('assetContext')?.value==='guide')return r;
+ let im=ctx.getImageData(0,0,canvas.width,canvas.height),W=im.width,H=im.height,pdf=asset.pdf,items=pdf?.items||[],ocr=(pdf?.ocr||asset.ocr)?.lines||[],paths=pdf?.paths?.map(p=>({...p,b:bounds(p,pdf.viewport)}))||[],images=pdf?.imageOps?.map(p=>({...p,b:bounds({...p,bounds:[0,0,1,1]},pdf.viewport)}))||[];
+ qrCheck(r,im);
+ if($('assetContext')?.value!=='owned')return r;
+ // Local contrast across each vector W and wordmark background, including split fills.
+ for(let v of asset.vectorLogoMatches||[]){
+  let mark=v.mark,b=v.box,backgrounds=[];
+  for(let y=mark.y+mark.h*.07;y<mark.y+mark.h*.95;y+=Math.max(2,mark.h/16))for(let x=mark.x-mark.h*.08;x<mark.x+mark.w+mark.h*.08;x+=Math.max(2,mark.h/18)){
+   let c=at(im,x,y);if(c&&delta(c,rgb(v.color))>12)backgrounds.push(c);
+  }
+  let bins=new Map();for(let c of backgrounds){let k=c.map(n=>Math.round(n/16)).join(','),q=bins.get(k)||{c,n:0};q.n++;bins.set(k,q)}
+  let low=[...bins.values()].filter(q=>q.n>=backgrounds.length*.12&&contrast(v.color,hex(q.c))<3);
+  if(low.length)set(r,'logo','fail','W mark crosses a low-contrast background; sampled colors '+low.map(q=>hex(q.c)+' ('+contrast(v.color,hex(q.c)).toFixed(2)+':1)').join(', ')+'.','Use an appropriate official logo variant on a consistent, high-contrast background.','Vector logo color + local screenshot background samples; 3:1 inspector benchmark',[b]);
+ }
+ // A seven-glyph lockup with a consistently tilted baseline: verify the symbol
+ // candidate with nearby vector geometry, rather than calling all tilted art a logo.
+ if(!asset.vectorLogoMatches?.length)for(let i=0;i<paths.length-7;i++){
+  let p=paths[i],b=p.b,g=paths.slice(i+1,i+8);if(colorClass(rgb(p.color))!=='Blue'||b.w/b.h<1.15||b.w/b.h>2.05||b.h<H*.015||b.h>H*.15||!g.every(q=>q.color===g[0].color&&q.b.x>b.x+b.w*.85&&q.b.x<b.x+b.w*4.1&&Math.abs(q.b.y-b.y)<b.h*.85))continue;
+  let pts=g.map(q=>[q.b.x+q.b.w/2,q.b.y+q.b.h]),mx=pts.reduce((s,x)=>s+x[0],0)/pts.length,my=pts.reduce((s,x)=>s+x[1],0)/pts.length;
+  let slope=pts.reduce((s,x)=>s+(x[0]-mx)*(x[1]-my),0)/pts.reduce((s,x)=>s+(x[0]-mx)**2,0),angle=Math.atan(slope)*180/Math.PI;
+  if(Math.abs(angle)>2.5&&Math.abs(angle)<25){set(r,'logo','review','Likely angled vector lockup; wordmark baseline approximately '+Math.abs(angle).toFixed(1)+'° from horizontal.','Restore the official horizontal lockup and align it to the layout grid.','Seven adjacent glyph outlines; probable logo, not exact template match',[union([b,...g.map(x=>x.b)])]);break}
+ }
+ // Standalone, off-palette vector graphics are stronger evidence than colors baked into photography.
+ let off=paths.filter(p=>colorClass(rgb(p.color))==='Other color'&&area(p.b)>W*H*.008&&area(p.b)<W*H*.35&&p.b.w<W*.8&&p.b.h<H*.8&&p.commands?.length);
+ if(off.length){set(r,'relevance','review','Independent off-palette vector graphic(s): '+off.map(x=>x.color).join(', ')+'. Check whether these are authorized secondary brand marks or unrelated imagery.','Remove unrelated marks or document a legitimate partner identity.','PDF vector object bounds and source color; semantic purpose requires review',off.map(p=>p.b))}
+ else set(r,'relevance','review','Review whether imagery and secondary symbols communicate the headline or product story.','Flag unrelated imagery, unauthorized marks and competing identities; judge intentional metaphors in context.','Creative judgment; no live semantic vision model');
+ // Heading/body spacing where source text is available; a separate review for missing text.
+ let safe=Number($('safeMargin')?.value||8)/100*Math.min(W,H);
+ if(!ocr.length&&(!pdf||items.length<3))set(r,'edgeInk','review','OCR did not recover reliable text geometry.','Inspect all text-safe margins and clipped lettering manually.','OCR unavailable or insufficient evidence');
+ const textLines=ocr.filter(t=>t.confidence>=70&&/[a-z]{2}/i.test(t.label)&&!/^.{0,2}ebf.{0,5}$/i.test(t.label)&&!asset.qrAudit?.out?.some(q=>intersect(q.b,t.box)>area(t.box)*.5));
+ const marginHits=textLines.filter(t=>Math.min(t.box.x,t.box.y,W-t.box.x-t.box.w,H-t.box.y-t.box.h)<safe-4);
+ if(marginHits.length){
+  const clip=marginHits.filter(t=>Math.min(t.box.x,t.box.y,W-t.box.x-t.box.w,H-t.box.y-t.box.h)<3);
+  set(r,'margin','fail',marginHits.length+' OCR text line(s) enter the safe inset'+(clip.length?'; '+clip.length+' reach the page boundary and may be clipped':'')+'. Example: “'+marginHits[0].label.slice(0,75)+'”.','Move text inside the inset on all sides. Only background art may bleed.','Raster OCR text geometry (not source fonts)',marginHits.map(t=>t.box).slice(0,12))
+ }
+ let hierarchy=[],largest=Math.max(0,...items.map(t=>t.size||0));
+ for(let a of items.filter(t=>t.box&&t.size>=largest*.7))for(let b of items.filter(t=>t.box&&t.size<a.size*.7)){
+  let gap=b.box.y-a.box.y-a.box.h;
+  if(gap>=-a.box.h*.12&&gap<a.box.h*.25&&Math.min(a.box.x+a.box.w,b.box.x+b.box.w)>Math.max(a.box.x,b.box.x))hierarchy.push(a.box,b.box)
+ }
+ for(let a of textLines.filter(t=>t.box.h>Math.max(...textLines.map(q=>q.box.h))*.7))for(let b of textLines.filter(t=>t.box.h<a.box.h*.58)){
+  let gap=b.box.y-a.box.y-a.box.h,hgap=Math.max(b.box.x-a.box.x-a.box.w,a.box.x-b.box.x-b.box.w,0);
+  if(gap>=-a.box.h*.15&&gap<a.box.h*.4&&hgap<a.box.h*.3)hierarchy.push(a.box,b.box)
+ }
+ set(r,'hierarchy','review',hierarchy.length?'Heading and smaller copy appear crowded; inspect the annotated gap.':'Verify headline-to-body spacing, alignment, visual hierarchy and consistent grouping'+(items.length<3?'; much of the copy is flattened.':'.'),'Maintain a deliberate gap between heading, eyebrow and body; avoid touching or crowded type.','General design-quality review; source text geometry where available',hierarchy.slice(0,8));
+ // Thin repeated dark runs at a page boundary are a useful clipping candidate,
+ // but full-bleed photography or artwork may produce the same pattern.
+ let edge=[];
+ for(let side of ['right','left']){let rows=[],x=side==='right'?W-2:1;for(let y=Math.round(H*.08);y<H*.92;y++){
+  let c=at(im,x,y),inside=at(im,side==='right'?x-8:x+8,y);if(c&&inside&&Math.max(...c)<95&&Math.max(...inside)<150)rows.push(y)
+ }let groups=[];for(let y of rows){let g=groups.at(-1);if(g&&y===g[1]+1)g[1]=y;else groups.push([y,y])}
+ let narrow=groups.filter(([a,b])=>b-a>=1&&b-a<=H*.012);if(narrow.length>=3)edge.push({x:side==='right'?W-W*.08:0,y:narrow[0][0],w:W*.08,h:narrow.at(-1)[1]-narrow[0][0]+1})}
+ if(edge.length)set(r,'edgeInk','review','Repeated narrow ink runs touch a left or right page edge; possible clipped text.','Inspect the edge; text must stay inside the text-safe inset, while background artwork may bleed.','Raster edge signal, not OCR',edge);
+ // Layered images painted later than the main image can cover protected content.
+ let front=images.slice(1).filter(x=>area(x.b)>W*H*.018&&area(x.b)<W*H*.75);
+ if(front.length){
+  let logoBoxes=[...(asset.vectorLogoMatches||[]).map(x=>x.box),...(asset.logoFindings||[]).map(x=>x.box)];
+  // A damaged lockup may only yield the W: estimate the wordmark's expected footprint for review.
+  for(let q of asset.logoFindings||[])if(!q.verified)logoBoxes.push({...q.box,w:q.box.h*5.97});
+  let textHits=textLines.filter(t=>front.some(x=>intersect(x.b,t.box)>area(t.box)*.15)),logoHits=logoBoxes.filter(t=>front.some(x=>intersect(x.b,t)>area(t)*.08));
+  set(r,'obstruction','review','Separate foreground image layer(s) cross the composition'+(textHits.length?'; intersects '+textHits.length+' OCR text region(s)':'')+(logoHits.length?'; intersects the logo or expected lockup footprint':'')+'. Verify actual obstruction.','Move foreground art away from protected content; check legibility and logo clearance.','PDF image stacking and bounding regions; transparent bounds may overstate overlap',[...logoHits,...textHits.map(t=>t.box),...front.map(x=>x.b)].slice(0,14))
+ }
+ else set(r,'obstruction','review','Check for artwork over text, logos or calls to action.','Keep protected content legible and unobstructed; intentional backgrounds may sit behind text.','Creative review; image bounds alone cannot prove occlusion');
+ // Filled accent rectangle around one short label: report excessive whitespace as review.
+ const ctas=paths.filter(x=>colorClass(rgb(x.color))==='Blue'&&x.b.w/x.b.h>2&&x.b.w/x.b.h<12&&area(x.b)<W*H*.18);
+ let candidates=[];for(let p of ctas)for(let t of items){if(!t.box||t.label.length>65||intersect(p.b,t.box)<area(t.box)*.8)continue;let ratio=t.box.w/p.b.w;if(ratio<.5)candidates.push({p,t,ratio})}
+ if(candidates.length){let c=candidates[0],body=textLines.filter(t=>t.box.y+t.box.h<c.p.b.y&&t.box.y>c.p.b.y-H*.55&&Math.abs(t.box.x-c.p.b.x)<W*.1&&t.label.length>9),lefts=body.map(t=>t.box.x).sort((a,b)=>a-b),left=lefts[Math.floor(lefts.length/2)],misalign=Number.isFinite(left)&&Math.abs(left-c.p.b.x)>W*.012;set(r,'cta','review','CTA label occupies only '+Math.round(c.ratio*100)+'% of its button width; '+(misalign?'button is offset from the nearby OCR text column. ':'')+'Check oversized box, text treatment and alignment to body copy.' ,'Fit the button to its label and padding; align it to the intended grid and use appropriate CTA copy and typography.','PDF rectangle and text bounds; size is a creative criterion',[c.p.b,c.t.box])}
+ else set(r,'cta','review','Check any CTA for appropriate size, padding, alignment, font, label and hierarchy.','Use a clear action, approved typography and intentional spacing.','General design-quality review');
+ return r.sort((a,b)=>({fail:0,review:1,pass:2}[a.status]-{fail:0,review:1,pass:2}[b.status]));
+}
+analyze=()=>design(before());
+const loadBefore=typeof loadFile==='function'?loadFile:null;
+if(loadBefore)loadFile=async file=>{await loadBefore(file);let current=asset;if(!current||current.pdf||current.kind==='demo')return;stageMessage('Reading flattened text…');let copy=document.createElement('canvas');copy.width=canvas.width;copy.height=canvas.height;copy.getContext('2d').drawImage(canvas,0,0);const ocr=await globalThis.biOCR(copy);if(asset===current){asset.ocr=ocr;renderAll();stageMessage('')}};
+
+getScore=()=>{const s=scoreBefore();return {...s,score:s.coverage<50?null:s.score}};
+if(renderBefore)renderAll=()=>{renderBefore();let s=getScore();if(s.coverage<50){$('verdict').textContent='Insufficient evidence';$('summary').textContent=s.fail?s.fail+' confirmed issue(s); more evidence needed for a reliable score.':'Not enough measured evidence for a score. Complete the unresolved checks.';}};
+})();
