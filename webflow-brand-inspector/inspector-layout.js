@@ -359,8 +359,8 @@ function design(r){
 
   }
   const bad=evidence.filter(q=>q.badColor),low=evidence.filter(q=>q.ratio<q.target);
-  if(bad.length&&r.find(q=>q.id==='text')?.status!=='fail')set(r,'text','fail',bad.length+' OCR text region(s) have sampled chromatic glyph colors: '+bad.slice(0,3).map(q=>'“'+q.t.label.slice(0,35)+'” '+q.colors.join('/')).join(' · ')+'.','Verify visible heading and body colors; neutral copy is the default and short blue editorial eyebrows are a documented exception.','OCR region + dominant pixel clusters; color attribution is estimated',bad.map(q=>q.t.box));
-  if(low.length&&r.find(q=>q.id==='contrast')?.status!=='fail')set(r,'contrast',low.some(q=>q.ratio<q.target*.82)?'fail':'review',low.length+' OCR text region(s) appear low contrast on a uniform background: '+low.slice(0,3).map(q=>'“'+q.t.label.slice(0,35)+'” '+q.ratio.toFixed(2)+':1').join(' · ')+'.','Improve foreground/background contrast; check the original artwork.','OCR text regions + sampled dominant colors; estimated',low.map(q=>q.t.box));
+  if(bad.length&&r.find(q=>q.id==='text')?.status!=='fail')set(r,'text','fail',bad.length+' OCR text '+(bad.length===1?'region has':'regions have')+' sampled chromatic glyph colors: '+bad.slice(0,3).map(q=>'“'+q.t.label.slice(0,35)+'” '+q.colors.join('/')).join(' · ')+'.','Verify visible heading and body colors; neutral copy is the default and short blue editorial eyebrows are a documented exception.','OCR region + dominant pixel clusters; color attribution is estimated',bad.map(q=>q.t.box));
+  if(low.length&&r.find(q=>q.id==='contrast')?.status!=='fail')set(r,'contrast',low.some(q=>q.ratio<q.target*.82)?'fail':'review',low.length+' OCR text '+(low.length===1?'region appears':'regions appear')+' low contrast on a uniform background: '+low.slice(0,3).map(q=>'“'+q.t.label.slice(0,35)+'” '+q.ratio.toFixed(2)+':1').join(' · ')+'.','Improve foreground/background contrast; check the original artwork.','OCR text regions + sampled dominant colors; estimated',low.map(q=>q.t.box));
  }
  // Recover a text-like low-contrast band even when OCR cannot read it.
  // Require neutral, flat page background; repeated separated glyph columns;
@@ -576,7 +576,7 @@ function design(r){
   // A damaged lockup may only yield the W: estimate the wordmark's expected footprint for review.
   for(let q of asset.logoFindings||[])if(!q.verified)logoBoxes.push({...q.box,w:q.box.h*5.97});
   let textHits=textLines.filter(t=>front.some(x=>intersect(x.b,t.box)>area(t.box)*.15)),logoHits=logoBoxes.filter(t=>front.some(x=>intersect(x.b,t)>area(t)*.08));
-  set(r,'obstruction','review','Separate foreground image layer(s) cross the composition'+(textHits.length?'; intersects '+textHits.length+' OCR text region(s)':'')+(logoHits.length?'; intersects the logo or expected lockup footprint':'')+'. Verify actual obstruction.','Move foreground art away from protected content; check legibility and logo clearance.','PDF image stacking and bounding regions; transparent bounds may overstate overlap',[...logoHits,...textHits.map(t=>t.box),...front.map(x=>x.b)].slice(0,14))
+  set(r,'obstruction','review','Separate foreground image layer(s) cross the composition'+(textHits.length?'; intersects '+textHits.length+' OCR text '+(textHits.length===1?'region':'regions'):'')+(logoHits.length?'; intersects the logo or expected lockup footprint':'')+'. Verify actual obstruction.','Move foreground art away from protected content; check legibility and logo clearance.','PDF image stacking and bounding regions; transparent bounds may overstate overlap',[...logoHits,...textHits.map(t=>t.box),...front.map(x=>x.b)].slice(0,14))
  }
  else set(r,'obstruction','review','Check for artwork over text, logos or calls to action.','Keep protected content legible and unobstructed; intentional backgrounds may sit behind text.','Creative review; image bounds alone cannot prove occlusion');
  // On flattened art, a flat colored band abruptly interrupting a short
