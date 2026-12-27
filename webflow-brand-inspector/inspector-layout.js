@@ -394,11 +394,57 @@ function design(r){
   set(r,'obstruction','review','Separate foreground image layer(s) cross the composition'+(textHits.length?'; intersects '+textHits.length+' OCR text region(s)':'')+(logoHits.length?'; intersects the logo or expected lockup footprint':'')+'. Verify actual obstruction.','Move foreground art away from protected content; check legibility and logo clearance.','PDF image stacking and bounding regions; transparent bounds may overstate overlap',[...logoHits,...textHits.map(t=>t.box),...front.map(x=>x.b)].slice(0,14))
  }
  else set(r,'obstruction','review','Check for artwork over text, logos or calls to action.','Keep protected content legible and unobstructed; intentional backgrounds may sit behind text.','Creative review; image bounds alone cannot prove occlusion');
+ // Raster CTA candidates: detect small filled controls with a contrasting
+ // central, text-like cluster. No need for a successfully OCR'd button label.
+ function rasterButtons(){
+  const scale=Math.min(1,480/Math.max(W,H)),w=Math.round(W*scale),h=Math.round(H*scale),cv=document.createElement('canvas');cv.width=w;cv.height=h;let g=cv.getContext('2d',{willReadFrequently:true});g.drawImage(canvas,0,0,w,h);let data=g.getImageData(0,0,w,h).data;
+  const tokens=[['Black','#080808'],['White','#FFFFFF'],...PALETTE],out=[],size=w*h;
+  const atp=(x,y)=>{let j=(y*w+x)*4;return [data[j],data[j+1],data[j+2]]};
+  for(let [name,token] of tokens){
+   let ref=rgb(token),m=new Uint8Array(size),seen=new Uint8Array(size),q=new Int32Array(size);
+   for(let i=0;i<size;i++){let j=i*4;if(data[j+3]>235&&Math.hypot(data[j]-ref[0],data[j+1]-ref[1],data[j+2]-ref[2])<30)m[i]=1}
+   for(let i=0;i<size;i++){if(!m[i]||seen[i])continue;let l=w,r=0,t=h,b=0,head=0,tail=1;q[0]=i;seen[i]=1;
+    while(head<tail){let j=q[head++],x=j%w,y=Math.floor(j/w);l=Math.min(l,x);r=Math.max(r,x);t=Math.min(t,y);b=Math.max(b,y);for(let k of [x>0?j-1:-1,x<w-1?j+1:-1,y>0?j-w:-1,y<h-1?j+w:-1])if(k>=0&&m[k]&&!seen[k]){seen[k]=1;q[tail++]=k}}
+    const bw=r-l+1,bh=b-t+1,ratio=bw/bh;
+    if(bw<w*.115||bw>w*.70||bh<h*.035||bh>h*.17||ratio<1.8||ratio>10||t<h*.28||tail/bw/bh<.54||tail/bw/bh>.98)continue;
+    // Require one central text-like strip: multiple alternating strokes,
+    // and no large non-fill holes or image texture near the candidate boundary.
+    let cols=[],ink=0,centerN=0,inkRows=[],inkColors=[];
+    const x0=l+Math.round(bw*.14),x1=r-Math.round(bw*.14),y0=t+Math.round(bh*.19),y1=b-Math.round(bh*.19);
+    for(let x=x0;x<=x1;x++){let hit=0;for(let y=y0;y<=y1;y++){let px=atp(x,y);centerN++;if(delta(px,ref)>85){hit++;ink++;inkColors.push(px)}}cols.push(hit>0)}
+    let runs=cols.reduce((n,c,k)=>n+(c&&(k===0||!cols[k-1])?1:0),0);
+    if(runs<3||ink/Math.max(1,centerN)<.035||ink/Math.max(1,centerN)>.54)continue;
+    for(let y=y0;y<=y1;y++){let hits=0;for(let x=x0;x<=x1;x++)if(delta(atp(x,y),ref)>85)hits++;if(hits>1)inkRows.push(y)}
+    if(!inkRows.length||inkRows.at(-1)-inkRows[0]>bh*.64)continue;
+    let insets=[];for(let f of [.065,.12])for(let y of [t+Math.round((bh-1)*f),b-Math.round((bh-1)*f)]){
+     let a=l,z=r;while(a<r&&!m[y*w+a])a++;while(z>l&&!m[y*w+z])z--;if(a<z)insets.push((a-l+r-z)/2/bh)
+    }
+    if(insets.length<4)continue;
+    const cornerInset=insets.reduce((s,v)=>s+v,0)/insets.length,pill=cornerInset>.13;
+    let fgBins=new Map();for(let c of inkColors){let k=c.map(n=>Math.round(n/16)).join(','),v=fgBins.get(k)||{c,n:0};v.n++;fgBins.set(k,v)}
+    let fg=[...fgBins.values()].sort((a,b)=>b.n-a.n)[0],contrastRatio=fg&&fg.n/inkColors.length>.25?contrast(hex(fg.c),token):null;
+    out.push({box:{x:l/scale,y:t/scale,w:bw/scale,h:bh/scale},pill,cornerInset,color:name,contrastRatio,runs,labelFraction:(cols.lastIndexOf(true)-cols.indexOf(true)+1)/bw});
+   }
+  }return out.sort((a,b)=>b.box.y-a.box.y).slice(0,5)
+ }
+ const detectedButtons=asset.ctaCandidates||(asset.ctaCandidates=rasterButtons());
  // Filled accent rectangle around one short label: report excessive whitespace as review.
  const ctas=paths.filter(x=>colorClass(rgb(x.color))==='Blue'&&x.b.w/x.b.h>2&&x.b.w/x.b.h<12&&area(x.b)<W*H*.18);
  let candidates=[];for(let p of ctas)for(let t of items){if(!t.box||t.label.length>65||intersect(p.b,t.box)<area(t.box)*.8)continue;let ratio=t.box.w/p.b.w;if(ratio<.5)candidates.push({p,t,ratio})}
  if(candidates.length){let c=candidates[0],body=textLines.filter(t=>t.box.y+t.box.h<c.p.b.y&&t.box.y>c.p.b.y-H*.55&&Math.abs(t.box.x-c.p.b.x)<W*.1&&t.label.length>9),lefts=body.map(t=>t.box.x).sort((a,b)=>a-b),left=lefts[Math.floor(lefts.length/2)],misalign=Number.isFinite(left)&&Math.abs(left-c.p.b.x)>W*.012;set(r,'cta','review','CTA label occupies only '+Math.round(c.ratio*100)+'% of its button width; '+(misalign?'button is offset from the nearby OCR text column. ':'')+'Check oversized box, text treatment and alignment to body copy.' ,'Fit the button to its label and padding; align it to the intended grid and use appropriate CTA copy and typography.','PDF rectangle and text bounds; size is a creative criterion',[c.p.b,c.t.box])}
  else set(r,'cta','review','Check any CTA for appropriate size, padding, alignment, font, label and hierarchy.','Use a clear action, approved typography and intentional spacing.','General design-quality review');
+ if(detectedButtons.length){
+  let pills=detectedButtons.filter(q=>q.pill),low=detectedButtons.filter(q=>q.contrastRatio!==null&&q.contrastRatio<4.5);
+  const q=detectedButtons[0],prior=r.find(z=>z.id==='cta'),body=textLines.filter(t=>t.box.y+t.box.h<q.box.y&&t.box.y>q.box.y-H*.6&&Math.abs(t.box.x-q.box.x)<W*.09&&t.label.length>9),xs=body.map(t=>t.box.x).sort((a,b)=>a-b),align=xs[Math.floor(xs.length/2)],offset=Number.isFinite(align)&&Math.abs(align-q.box.x)>W*.02;
+  let notes=[];
+  if(pills.length)notes.push(pills.length+' pill-shaped button candidate(s): strongly rounded ends differ from the slightly rounded rectangles in published campaign examples.');
+  if(low.length)notes.push(low.length+' button(s) show possible low label contrast.');
+  const oversized=detectedButtons.filter(x=>x.labelFraction<.42);if(oversized.length)notes.push(oversized.length+' CTA label(s) occupy less than 42% of button width; check excessive horizontal padding.');
+  if(offset)notes.push('CTA is offset from the nearby text column.');
+  if(prior?.evidence?.includes('occupies only'))notes.push(prior.evidence);
+  if(!notes.length)notes.push(detectedButtons.length+' filled button candidate(s); corner geometry is consistent with modest rounding. Verify copy, accessibility, and alignment.');
+  set(r,'cta','review',notes.join(' '),'Prefer subtly rounded rectangular buttons based on observed Webflow marketing assets. Confirm appropriate labels, padding, placement and contrast; pill shapes are review-only, not a published violation.','Raster component bounds, edge curvature and central contrast; reference-based guidance', (pills.length?pills:detectedButtons).map(x=>x.box));
+ }
  return r.sort((a,b)=>({fail:0,review:1,pass:2}[a.status]-{fail:0,review:1,pass:2}[b.status]));
 }
 analyze=()=>design(before());
