@@ -31,6 +31,6 @@ globalThis.biDownloadReport=async data=>{
  const b=$('exportReport');b.disabled=true;let old=b.textContent;b.textContent='Preparing PDF...';
  try{if(!globalThis.jspdf?.jsPDF){library??=new Promise((resolve,reject)=>{let s=document.createElement('script');s.src='https://cdn.jsdelivr.net/npm/jspdf@2.5.2/dist/jspdf.umd.min.js';s.onload=resolve;s.onerror=()=>reject(Error('PDF library could not load'));document.head.appendChild(s)});await library}let pdf=globalThis.biBuildPdf(data,globalThis.jspdf.jsPDF);pdf.save('brand-review-'+data.filename.replace(/\.[^.]+$/,'').replace(/[^a-zA-Z0-9._-]+/g,'-')+'.pdf');toast('PDF review exported.');log('export-review')}catch(e){library=null;toast('PDF export failed. Reconnect and try again.');console.error(e)}finally{b.disabled=false;b.textContent=old}
 };
-const hint=()=>{const v=$('safeMargin')?.value,e=$('marginHint');if(e)e.textContent=v==='auto'?'Adaptive: 8% of the shorter edge, or 12% for wide or tall banners. Graphics may bleed. Inspector judgment.':'Text only: keep text '+v+'% of the shorter edge away from all sides. Graphics may bleed. Inspector judgment, not a Webflow rule.'};
+const hint=()=>{const v=$('safeMargin')?.value,e=$('marginHint');if(e)e.textContent=v==='auto'?'Automatic: 5% of the shorter edge, including banners. Graphics may bleed. Inspector judgment; choose a stricter format-specific inset if needed.':'Text only: keep text '+v+'% of the shorter edge away from all sides. Graphics may bleed. Inspector judgment, not a Webflow rule.'};
 $('safeMargin')?.addEventListener('change',hint);hint();
 })();
