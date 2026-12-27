@@ -196,7 +196,7 @@ function qrCheck(r,im){
   else try{
    let out=[],data=new Uint8ClampedArray(im.data);
    for(let n=0;n<5;n++){
-    const q=globalThis.jsQR(data,im.width,im.height,{inversionAttempts:'attemptBoth'});if(!q)break;
+    const q=globalThis.jsQR(data,im.width,im.height,{inversionAttempts:'attemptBoth'});if(!q||!String(q.data||'').trim())break;
     const p=q.location,tl=p.topLeftCorner,tr=p.topRightCorner,bl=p.bottomLeftCorner,br=p.bottomRightCorner,modules=17+4*q.version;
     if(!modules||!tl||!tr||!bl||!br)break;
     const corners=[tl,tr,bl,br],b=union(corners.map(c=>({x:c.x,y:c.y,w:0,h:0}))),coord=(u,v)=>({x:tl.x*(1-u)*(1-v)+tr.x*u*(1-v)+bl.x*(1-u)*v+br.x*u*v,y:tl.y*(1-u)*(1-v)+tr.y*u*(1-v)+bl.y*(1-u)*v+br.y*u*v});
@@ -499,8 +499,8 @@ function design(r){
   if(n<40||!Number.isFinite(l))continue;let wb={x:l,y:t,w:rr-l+1,h:bb-t+1},expected=v?.word||{x:mark.x+mark.w*1.125,y:mark.y+mark.h*.1,w:mark.w*2.617,h:mark.h*.806},dw=(expected.w-wb.w)/expected.w,dh=(expected.h-wb.h)/expected.h;
   if(Math.abs(l-expected.x)>mark.h*.22||Math.abs(t-expected.y)>mark.h*.25)continue;
   const fullRatio=(rr+1-mark.x)/mark.h,markRatio=mark.w/mark.h,fullStretch=fullRatio/(1080/180.027)-1;
-  if(c.verified&&c.wordConfidence>.65&&c.h>=28&&fullStretch>.055&&markRatio/1.603-1>.03&&Math.abs(wb.w/mark.w/2.617-1)<.08)
-   addLogo('Complete lockup is stretched horizontally about '+Math.round(fullStretch*100)+'% relative to the official proportions; both symbol and wordmark corroborate the transform.',union([mark,wb]));
+  if(c.verified&&c.wordConfidence>.65&&c.h>=28&&Math.abs(fullStretch)>.055&&Math.abs(markRatio/1.603-1)>.03&&Math.sign(fullStretch)===Math.sign(markRatio/1.603-1)&&Math.abs(wb.w/mark.w/2.617-1)<.08)
+   addLogo('Complete lockup is '+(fullStretch<0?'compressed':'stretched')+' horizontally about '+Math.round(Math.abs(fullStretch)*100)+'% relative to the official proportions; both symbol and wordmark corroborate the transform.',union([mark,wb]));
 
   if(dw>.12&&dh>.10&&!c.verified&&wb.h/mark.h<.74&&wb.w/mark.w<2.35){proportions.push('Visible wordmark is '+Math.round(wb.h/mark.h*100)+'% of W height and '+(wb.w/mark.w).toFixed(2)+'× W width; reference ≈80% and 2.6×.');proportionBoxes.push(union([mark,wb]));}
   else if(dw>.045&&dw<.20&&Math.abs(dh)<.16&&c.verified&&c.wordConfidence<.87&&expected.x+expected.w-(rr+1)>Math.max(2,mark.h*.13)){
@@ -710,6 +710,42 @@ function design(r){
  // Flag excessive isolated whitespace in narrow compositions rather than
  // treating every deliberate negative-space layout as an error.
  if(W/H<.5&&copy.length>=3){const top=Math.min(...copy.map(t=>t.box.y)),bottom=Math.max(...copy.map(t=>t.box.y+t.box.h));if(top<H*.23&&bottom<H*.38&&!buttonBoxes.length)set(r,'hierarchy','review','All recovered copy is concentrated in the top '+Math.round(bottom/H*100)+'% of the narrow layout, with no detected CTA; review excessive negative space.','Check intentional distribution of copy, artwork and CTA.','Inspector judgment; sparse vertical layout geometry',copy.map(t=>t.box));}
+ // Automatic minimum is 5%; a repeated text column close to that
+ // boundary deserves creative review, not a hard failure.
+ if(($('safeMargin')?.value||'auto')==='auto'&&Math.max(W,H)/Math.min(W,H)<3&&r.find(q=>q.id==='margin')?.status!=='fail'){
+  const shortEdge=Math.min(W,H),source=(sourceLines.length>=2?sourceLines:textLines).filter(t=>!isButtonText(t)),borders=[];
+  for(let side of ['left','right','top','bottom']){
+   let near=source.filter(t=>{let b=t.box,d=side==='left'?b.x:side==='right'?W-b.x-b.w:side==='top'?b.y:H-b.y-b.h;return d>=shortEdge*.047&&d<=shortEdge*.058});
+   if(near.length>=2)borders.push({side,near});
+  }
+  if(borders.length){let b=borders[0],p=Math.min(...b.near.map(t=>{let q=t.box;return b.side==='left'?q.x:b.side==='right'?W-q.x-q.w:b.side==='top'?q.y:H-q.y-q.h}))/shortEdge*100;set(r,'margin','review',b.near.length+' copy lines sit at approximately '+p.toFixed(1)+'% from the '+b.side+' edge, close to the 5% automatic minimum. Review generous text padding.','Use a suitable format-specific margin; keep copy and CTA legible without penalizing intentionally bleeding graphics.','Inspector judgment: repeated copy bounds near the automatic margin',b.near.map(t=>t.box));}
+ }
+ // Look for a substantial graphic immediately beside a CTA, not just
+ // nearby text. Verify an actual flat foreground stripe separated by a
+ // short gap, and exclude the background and the button itself.
+ for(let b of buttonBoxes){
+  if(b.w<20||b.h<12)continue;
+  const step=Math.max(1,Math.round(b.w/44)),row=(y)=>{let cs=[];for(let x=b.x+b.w*.15;x<b.x+b.w*.85;x+=step){let c=at(im,x,y);if(c)cs.push(c)}if(cs.length<8)return null;let bins=new Map();for(let c of cs){let k=c.map(x=>Math.round(x/12)).join(','),v=bins.get(k)||{c,n:0};v.n++;bins.set(k,v)}let top=[...bins.values()].sort((a,b)=>b.n-a.n)[0];return top&&top.n/cs.length>.80?top.c:null;};
+  for(let side of ['above','below']){
+   let dir=side==='above'?-1:1,edge=side==='above'?b.y:b.y+b.h,inner=row(edge-dir*Math.max(2,b.h*.1));if(!inner)continue;
+   let gapColor=null,gapStart=null,graphic=null,graphicStart=null,maxGap=Math.max(4,b.h*.22);
+   for(let d=0;d<=maxGap+3;d++){let y=Math.round(edge+dir*d),c=row(y),next=row(y+dir);if(!c||!next||delta(c,next)>18)continue;
+    if(!gapColor){if(delta(c,inner)<20)continue;gapColor=c;gapStart=y;continue}
+    if(delta(c,gapColor)<20)continue;graphic=c;graphicStart=y;break;
+   }
+   if(!graphic||!gapColor)continue;
+   let depth=0;for(let d=0;d<Math.max(7,b.h*.65);d++){let c=row(graphicStart+dir*d);if(!c||delta(c,graphic)>22)break;depth++}
+   let outside=at(im,b.x-3,graphicStart+dir*Math.min(3,depth/2));
+   // Solid page background is not a graphic; demand color separation
+   // from the gap and a foreground boundary or an independently verified path.
+   let gbox={x:b.x+b.w*.15,y:Math.min(graphicStart,graphicStart+dir*depth),w:b.w*.70,h:depth};
+   const vec=paths.some(p=>p.b.w>gbox.w*.8&&p.b.h>b.h*.55&&p.b.w<W*.92&&p.b.h<H*.85&&intersect(p.b,gbox)>area(gbox)*.65&&delta(rgb(p.color),graphic)<20);
+   const boundedSide=outside&&delta(outside,graphic)>30;
+   if(depth>=Math.max(6,b.h*.48)&&(vec||boundedSide)&&delta(gapColor,graphic)>30){
+    let d=Math.abs(graphicStart-gapStart);record(side==='above'?'graphic to CTA':'CTA to graphic',side==='above'?gbox:b,side==='above'?b:gbox,d,Math.max(5,b.h*.25));break;
+   }
+  }
+ }
  if(gaps.length)set(r,'crowding','review',gaps.map(q=>q.type+': '+Math.max(0,q.d).toFixed(0)+' px gap versus ~'+q.min.toFixed(0)+' px suggested breathing room').join('; ')+'. Adjacent elements appear crowded.','Separate the logo, headline and CTA intentionally. Preserve the logo quiet zone and enough space for each element to read as its own visual group.','General design-quality spacing heuristic, not a Webflow-published minimum; rendered artwork bounds',gaps.flatMap(q=>[q.a,q.b]).slice(0,12));
  else if(headline.length&&(pageLogos.length||buttonBoxes.length))set(r,'crowding','pass','No crowding found between the detected headline, logo and CTA boundaries.','Retain clear visual grouping; verify any elements not detected.','General design-quality heuristic; only detected elements were measured');
  else set(r,'crowding','review','Unable to recover enough separate element bounds to evaluate crowding.','Visually inspect spacing between logo, headline, body, and CTA.','Insufficient element geometry');
