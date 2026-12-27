@@ -15,6 +15,17 @@ function logoMask(word=false){
 const dist=(a,b)=>Math.hypot(a[0]-b[0],a[1]-b[1],a[2]-b[2]);
 function colorAt(d,w,h,x,y){x=Math.round(x);y=Math.round(y);if(x<0||y<0||x>=w||y>=h)return null;const i=(y*w+x)*4;return d[i+3]<235?null:[d[i],d[i+1],d[i+2]]}
 function dominant(colors){if(!colors.length)return null;const bins=new Map();for(const c of colors){let key=c.map(n=>Math.round(n/8)).join(','),v=bins.get(key)||{n:0,s:[0,0,0]};v.n++;for(let t=0;t<3;t++)v.s[t]+=c[t];bins.set(key,v)}let top=[...bins.values()].sort((a,b)=>b.n-a.n)[0];return {color:top.s.map(x=>Math.round(x/top.n)),share:top.n/colors.length}}
+// Match rotated reference masks, keeping aspect ratio and angle as evidence.
+const alteredMasks=[];
+function rotatedMasks(){
+ if(alteredMasks.length)return alteredMasks;
+ for(let angle of [-24,-20,-16,-12,-8,-4,4,8,12,16,20,24]){
+  const cv=document.createElement('canvas');cv.width=400;cv.height=400;const g=cv.getContext('2d');g.translate(200,200);g.rotate(angle*Math.PI/180);g.translate(-144.303,-90.5);g.fillStyle='#fff';g.fill(new Path2D(markPath[0]),'evenodd');
+  const d=g.getImageData(0,0,400,400).data;let l=400,t=400,r=0,b=0;for(let y=0;y<400;y++)for(let x=0;x<400;x++)if(d[(y*400+x)*4+3]>128){l=Math.min(l,x);r=Math.max(r,x);t=Math.min(t,y);b=Math.max(b,y)}
+  if(r<=l||b<=t)continue;let w=r-l+1,h=b-t+1,alpha=new Uint8Array(64*40);for(let y=0;y<40;y++)for(let x=0;x<64;x++)alpha[y*64+x]=d[((t+Math.min(h-1,Math.floor((y+.5)*h/40)))*400+l+Math.min(w-1,Math.floor((x+.5)*w/64)))*4+3];
+  alteredMasks.push({angle,ratio:w/h,w:64,h:40,alpha})
+ }return alteredMasks
+}
 function logoCandidates(image){
  const {data:d,width:w,height:h}=image,m=logoMask(),out=[];
  for(let kind of ['blue','dark','light']){
@@ -23,9 +34,15 @@ function logoCandidates(image){
   for(let p=0;p<cells.length;p++){let i=4*p;if(d[i+3]>235&&match(d[i],d[i+1],d[i+2]))cells[p]=1}
   for(let p=0;p<cells.length;p++){if(!cells[p]||seen[p])continue;let l=w,r=0,t=h,b=0,n=0,end=1;q[0]=p;seen[p]=1;
    while(n<end){let v=q[n++],x=v%w,y=Math.floor(v/w);l=Math.min(l,x);r=Math.max(r,x);t=Math.min(t,y);b=Math.max(b,y);for(let ix of [x>0?v-1:-1,x<w-1?v+1:-1,y>0?v-w:-1,y<h-1?v+w:-1])if(ix>=0&&cells[ix]&&!seen[ix]){seen[ix]=1;q[end++]=ix}}
-   const bw=r-l+1,bh=b-t+1;if(bh<10||bw/bh<1.35||bw/bh>1.86||end<50||end/(bw*bh)<.39||end/(bw*bh)>.86)continue;
-   let agree=0,all=0;for(let y=0;y<m.h;y++)for(let x=0;x<m.w;x++){let alpha=m.alpha[y*m.w+x];if(alpha>30&&alpha<225)continue;let sx=l+Math.min(bw-1,Math.floor((x+.5)*bw/m.w)),sy=t+Math.min(bh-1,Math.floor((y+.5)*bh/m.h));if(!!cells[sy*w+sx]===(alpha>=225))agree++;all++}
-   const score=agree/all;if(score>.87)out.push({x:l,y:t,w:bw,h:bh,score,kind});
+   const bw=r-l+1,bh=b-t+1;if(bh<10||bw/bh<.35||bw/bh>3.8||end<50||end/(bw*bh)<.28||end/(bw*bh)>.88)continue;
+   const matchMask=mm=>{let agree=0,all=0;for(let y=0;y<mm.h;y++)for(let x=0;x<mm.w;x++){let alpha=mm.alpha[y*mm.w+x];if(alpha>30&&alpha<225)continue;let sx=l+Math.min(bw-1,Math.floor((x+.5)*bw/mm.w)),sy=t+Math.min(bh-1,Math.floor((y+.5)*bh/mm.h));if(!!cells[sy*w+sx]===(alpha>=225))agree++;all++}return agree/all};
+   const score=matchMask(m),ratio=bw/bh,normal=ratio>=1.35&&ratio<=1.86;
+   if(normal&&score>.87){out.push({x:l,y:t,w:bw,h:bh,score,kind});continue}
+   if(!normal&&score>.94){out.push({x:l,y:t,w:bw,h:bh,score,kind,distorted:true,ratio});continue}
+   if(score>.55&&score<.94&&bw>=24&&bh>=16){
+    let best=null;for(let mm of rotatedMasks()){if(Math.abs(ratio/mm.ratio-1)>.14)continue;let q=matchMask(mm);if(!best||q>best.score)best={angle:mm.angle,score:q}}
+    if(best&&best.score>.94&&best.score-score>.035)out.push({x:l,y:t,w:bw,h:bh,score:best.score,kind,rotated:true,angle:best.angle});
+   }
   }
  }
  return out.sort((a,b)=>b.score-a.score).slice(0,12);
@@ -58,7 +75,7 @@ function nearArtwork(im,c){
 }
 function findLogo(target){
  const factor=Math.min(1,1050/Math.max(target.width,target.height)),scaled=document.createElement('canvas');scaled.width=Math.round(target.width*factor);scaled.height=Math.round(target.height*factor);const ctx=scaled.getContext('2d',{willReadFrequently:true});ctx.drawImage(target,0,0,scaled.width,scaled.height);let im=ctx.getImageData(0,0,scaled.width,scaled.height);
- return logoCandidates(im).map(b=>measureCandidate(im,b)).filter(Boolean).map(b=>({...b,near:nearArtwork(im,b),box:{x:b.box.x/factor,y:b.box.y/factor,w:b.box.w/factor,h:b.box.h/factor},h:b.h/factor}));
+ return logoCandidates(im).map(b=>b.distorted||b.rotated?{...b,verified:false,box:{x:b.x,y:b.y,w:b.w,h:b.h},markHex:null}:measureCandidate(im,b)).filter(Boolean).map(b=>({...b,near:nearArtwork(im,b),box:{x:b.box.x/factor,y:b.box.y/factor,w:b.box.w/factor,h:b.box.h/factor},h:b.h/factor}));
 }
 function auditLogos(r){
  if(!asset||asset.kind==='demo')return r;
