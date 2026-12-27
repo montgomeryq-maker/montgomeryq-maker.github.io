@@ -250,15 +250,64 @@ function design(r){
    evidence.push({t,badColor,ratio,target,colors:chromatic.map(q=>hex(q.c)),bg:hex(bg.c)});
   }
   const bad=evidence.filter(q=>q.badColor),low=evidence.filter(q=>q.ratio<q.target);
-  if(bad.length&&r.find(q=>q.id==='text')?.status!=='fail')set(r,'text','review',bad.length+' OCR text region(s) have sampled chromatic glyph colors: '+bad.slice(0,3).map(q=>'“'+q.t.label.slice(0,35)+'” '+q.colors.join('/')).join(' · ')+'.','Verify visible heading and body colors; neutral copy is the default and short blue editorial eyebrows are a documented exception.','OCR region + dominant pixel clusters; color attribution is estimated',bad.map(q=>q.t.box));
-  if(low.length&&r.find(q=>q.id==='contrast')?.status!=='fail')set(r,'contrast','review',low.length+' OCR text region(s) appear low contrast on a uniform background: '+low.slice(0,3).map(q=>'“'+q.t.label.slice(0,35)+'” '+q.ratio.toFixed(2)+':1').join(' · ')+'.','Improve foreground/background contrast; check the original artwork.','OCR text regions + sampled dominant colors; estimated',low.map(q=>q.t.box));
+  if(bad.length&&r.find(q=>q.id==='text')?.status!=='fail')set(r,'text','fail',bad.length+' OCR text region(s) have sampled chromatic glyph colors: '+bad.slice(0,3).map(q=>'“'+q.t.label.slice(0,35)+'” '+q.colors.join('/')).join(' · ')+'.','Verify visible heading and body colors; neutral copy is the default and short blue editorial eyebrows are a documented exception.','OCR region + dominant pixel clusters; color attribution is estimated',bad.map(q=>q.t.box));
+  if(low.length&&r.find(q=>q.id==='contrast')?.status!=='fail')set(r,'contrast',low.some(q=>q.ratio<q.target*.82)?'fail':'review',low.length+' OCR text region(s) appear low contrast on a uniform background: '+low.slice(0,3).map(q=>'“'+q.t.label.slice(0,35)+'” '+q.ratio.toFixed(2)+':1').join(' · ')+'.','Improve foreground/background contrast; check the original artwork.','OCR text regions + sampled dominant colors; estimated',low.map(q=>q.t.box));
  }
- // Recognizable stand-alone wordmark with no reference-shaped lockup warrants
- // a specific missing/modified-logo review rather than a generic unverified result.
- if(!asset.vectorLogoMatches?.length&&!asset.logoFindings?.length){
-  let marks=ocr.filter(t=>t.confidence>=75&&/^webflow$/i.test(t.label.trim())&&t.box.y<H*.32&&t.box.h>H*.02);
-  if(marks.length)set(r,'logo','review','The Webflow wordmark is visible, but no matching W symbol/complete lockup was found. Possible omitted or modified icon.','Use the complete official lockup; verify the symbol, wordmark and their relative placement.','OCR wordmark + reference-shape search',marks.map(t=>t.box));
+ // A verified lockup embedded in the baseline of adjacent prose is a hard fail.
+ const logoCandidates=asset.logoFindings||[];
+ let violations=[],logoBoxes=[];
+ const addLogo=(message,b)=>{violations.push(message);if(b)logoBoxes.push(b)};
+ for(let c of logoCandidates){
+  if(c.distorted)addLogo('Reference W has distorted proportions ('+c.ratio.toFixed(2)+':1 instead of approximately 1.59:1).',c.box);
+  if(c.rotated)addLogo('Reference W is rotated about '+Math.abs(c.angle)+'°.',c.box);
+  if(!c.verified)continue;
+  let b=c.box,inline=ocr.filter(t=>t.confidence>=70&&/[a-z]{2}/i.test(t.label)&&!/^webflow$/i.test(t.label.trim())&&t.box.h>b.h*.45&&t.box.h<b.h*1.65&&Math.min(b.y+b.h,t.box.y+t.box.h)-Math.max(b.y,t.box.y)>Math.min(b.h,t.box.h)*.5&&t.box.x<b.x&&t.box.x+t.box.w>=b.x-b.h*.9);
+  if(inline.length)addLogo('Logo is used inline in a copy sentence (“'+inline[0].label.slice(0,55)+'”).',union([b,inline[0].box]));
  }
+ for(let t of ocr.filter(t=>t.confidence>=75&&/^webflow$/i.test(t.label.trim())&&t.box.y<H*.40&&t.box.h>H*.02)){
+  let b=t.box,near=logoCandidates.some(c=>!c.distorted&&!c.rotated&&Math.abs(c.box.y+b.h*.0-b.y)<Math.max(c.box.h,b.h)*.6&&c.box.x<b.x&&b.x-c.box.x<c.box.h*3);
+  // Check for an unusually abrupt horizontal truncation of the recognized wordmark.
+  // Sample its last visible row against the local background; a rounded official wordmark has
+  // only isolated stroke tips at the extreme baseline, unlike a broad crop across glyphs.
+  const bg=at(im,b.x+b.w*.5,b.y+b.h+Math.max(3,b.h*.06));
+  if(bg){
+   let rows=[],dx=Math.max(1,Math.round(b.w/400));
+   for(let y=Math.max(0,Math.floor(b.y));y<Math.min(H,Math.ceil(b.y+b.h+b.h*.06));y++){
+    let ink=0,n=0;for(let x=b.x;x<b.x+b.w;x+=dx){let c=at(im,x,y);if(!c)continue;n++;if(delta(c,bg)>90)ink++}rows.push({y,ratio:ink/Math.max(1,n)});
+   }
+   const last=rows.filter(q=>q.ratio>.018).at(-1);
+   if(last&&last.ratio>.30&&last.y>=b.y+b.h*.84&&last.y<H-2&&rows.some(q=>q.y>last.y&&q.ratio<.018))addLogo('Wordmark has an abrupt lower cutoff across '+Math.round(last.ratio*100)+'% of its width, consistent with clipped lettering.',b);
+  }
+  if(near||asset.vectorLogoMatches?.length)continue;
+  let stacked=logoCandidates.find(c=>!c.verified&&c.box.y+c.box.h<=b.y+b.h*.15&&b.y-c.box.y-c.box.h<c.box.h*.8&&Math.abs(c.box.x+c.box.w/2-b.x-b.w/2)<b.w*.4);
+  if(stacked){addLogo('W symbol and wordmark are stacked; the official horizontal lockup is altered.',union([stacked.box,b]));continue}
+  // Empty, uniform background in the expected symbol location, or not enough
+  // room at the edge to fit the mark, proves the complete horizontal lockup is absent.
+  let expectedW=b.h*2,expectedGap=b.h*.22,left=b.x-expectedGap-expectedW,colors=[];
+  for(let y=b.y-b.h*.08;y<b.y+b.h*1.08;y+=Math.max(2,b.h/10))for(let x=Math.max(0,left);x<b.x-expectedGap;x+=Math.max(2,b.h/10)){let c=at(im,x,y);if(c)colors.push(c)}
+  let common=new Map();for(let c of colors){let key=c.map(x=>Math.round(x/12)).join(','),q=common.get(key)||0;common.set(key,q+1)}
+  let uniform=colors.length&&Math.max(...common.values())/colors.length>.92;
+  if(uniform||left<0&&b.x<W*.10)addLogo('Recognizable standalone wordmark lacks the required W symbol'+(left<0?'; the complete lockup cannot fit at this position and is missing or cropped.':'.'),b);
+  else if(!logoCandidates.length)set(r,'logo','review','Recognizable wordmark, but the full W symbol/lockup could not be verified.','Inspect the original logo source for cropping, distortion or a missing icon.','OCR wordmark and reference shape search',[b]);
+ }
+ if(violations.length){const old=r.find(q=>q.id==='logo');if(old?.status==='fail'&&!violations.includes(old.evidence)){violations.unshift(old.evidence);logoBoxes.push(...(old.boxes||[]))}set(r,'logo','fail',violations.join(' '),'In brand-owned assets use the complete unmodified horizontal logo, never crop, stretch, rotate, stack or insert it into a sentence.','High-confidence reference shape and OCR layout geometry',logoBoxes)}
+ // Distinct intentional flat graphic colors, including the logo, count toward one accent.
+ // Avoid elevating photographic pixel-family matches by themselves.
+ const flatColors=[];
+ for(let [family,token] of PALETTE){
+  let total=0,stable=0,step=Math.max(2,Math.round(Math.min(W,H)/360)),tc=rgb(token);
+  for(let y=step;y<H-step;y+=step)for(let x=step;x<W-step;x+=step){let col=at(im,x,y);if(!col||delta(col,tc)>24)continue;total++;let neighbor=at(im,x+step,y);if(neighbor&&delta(col,neighbor)<10)stable++}
+  let share=stable/((W/step)*(H/step));if(share>=.0026&&stable/Math.max(1,total)>.72)flatColors.push({family,share});
+ }
+ const logoBlue=logoCandidates.some(c=>c.kind==='blue'&&(c.verified||c.distorted||c.rotated))||(asset.vectorLogoMatches||[]).some(c=>colorClass(rgb(c.color))==='Blue');
+ if(logoBlue&&!flatColors.some(x=>x.family==='Blue'))flatColors.push({family:'Blue',share:0,logo:true});
+ if(flatColors.length>1)set(r,'accent','fail','Multiple deliberate accent colors: '+flatColors.map(c=>c.family+(c.logo?' (logo)': ' '+(c.share*100).toFixed(1)+'%')).join(' · ')+'. The logo color counts; only one accent is allowed.','Use black, white and exactly one approved accent; when another accent is chosen, use an appropriate monochrome logo.','Flat token-color regions and reference logo evidence',flatColors.flatMap(c=>pixelReport.clusters(c.family)).slice(0,8));
+ // Smooth full-bleed, chromatic gradient background: compare four outer
+ // strips away from text. A continuous transition across all four edges is
+ // stronger evidence than color variation in photos or textured illustrations.
+ const edgeLines=[...([.025,.975].map(f=>Array.from({length:31},(_,i)=>at(im,W*f,H*(.025+.95*i/30))))),...([.025,.975].map(f=>Array.from({length:31},(_,i)=>at(im,W*(.025+.95*i/30),H*f))))];
+ const smooth=edgeLines.filter(line=>line.every(c=>c&&Math.max(...c)-Math.min(...c)>65)&&delta(line[0],line.at(-1))>55&&line.slice(1).every((c,i)=>delta(c,line[i])<24));
+ if(smooth.length>=3&&r.find(x=>x.id==='gradients')?.status!=='fail')set(r,'gradients','fail','Continuous chromatic transitions across '+smooth.length+' outer edges indicate a full-bleed gradient fill.','Replace the gradient graphic background with an approved flat single-color fill; photographic lighting is not penalized.','Continuous pixel-color transitions on unobstructed outer strips',[{x:0,y:0,w:W,h:H}]);
  const marginHits=textLines.filter(t=>Math.min(t.box.x,t.box.y,W-t.box.x-t.box.w,H-t.box.y-t.box.h)<safe-4);
  if(marginHits.length){
   const clip=marginHits.filter(t=>Math.min(t.box.x,t.box.y,W-t.box.x-t.box.w,H-t.box.y-t.box.h)<3);
