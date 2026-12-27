@@ -22,7 +22,7 @@ function vectorMarks(pdf){
   let adjacent=paths.slice(i+1,i+8),wh=adjacent.filter(q=>q.b.x>=b.x+b.w*.94&&q.b.x<b.x+b.w*4.2&&q.b.y>=b.y-b.h*.3&&q.b.y+q.b.h<=b.y+b.h*1.3&&q.b.h>b.h*.15&&q.color===adjacent[0].color);
   let box={x:b.x,y:b.y,w:b.w,h:b.h},word=null;
   if(wh.length===7){let x=Math.min(...wh.map(q=>q.b.x)),y=Math.min(...wh.map(q=>q.b.y)),r=Math.max(...wh.map(q=>q.b.x+q.b.w)),bottom=Math.max(...wh.map(q=>q.b.y+q.b.h));word={x,y,w:r-x,h:bottom-y,color:wh[0].color};box={x:b.x,y:Math.min(b.y,y),w:r-b.x,h:Math.max(b.y+b.h,bottom)-Math.min(b.y,y)}}
-  out.push({box,mark:b,word,ratio:word?word.h/b.h:null,score:agree/n,color:p.color})
+  out.push({box,mark:b,word,index:p.index,wordEnd:Math.max(p.index,...wh.map(q=>q.index)),ratio:word?word.h/b.h:null,score:agree/n,color:p.color})
  }return out
 }
 function make(id,status,evidence,fix,source,boxes=[]){return {id,name:ruleNames[id],status,evidence,fix,source,boxes,weight:extraWeights[id]}}
@@ -61,7 +61,13 @@ function sampleContrast(r,items){
   for(let y=y0;y<=y1;y+=step)for(let x=x0;x<=x1;x+=step){let c=at(x,y);if(!c||dist(c,fg)>13)continue;
    for(let [dx,dy] of [[offset,0],[-offset,0],[0,offset],[0,-offset]]){let bg=at(x+dx,y+dy),b2=at(x+dx*2,y+dy*2);if(!bg||!b2||dist(bg,fg)<35||dist(b2,fg)<35||dist(bg,b2)>38)continue;let ratio=contrast(t.color,hex(bg));ratios.push(ratio);nearColors.push(bg);if(dy>0&&Math.max(...bg)<50)darkBelow++;if(dy<0&&Math.max(...bg)<50)darkAbove++;edges++}
   }
-  if(ratios.length<16)continue;measured++;let low=ratios.filter(q=>q<target).length/ratios.length,sorted=ratios.sort((a,b)=>a-b),p10=sorted[Math.floor(sorted.length*.1)],hi=sorted[Math.floor(sorted.length*.9)];
+  if(ratios.length<16)continue;measured++;
+  // On a uniform surface, intermediate RGB values on the line between
+  // glyph ink and background are antialiasing, not alternate backgrounds.
+  let counts=new Map();for(let c of nearColors){let k=hex(c),q=counts.get(k)||{c,n:0};q.n++;counts.set(k,q)}
+  let dominant=[...counts.values()].sort((a,b)=>b.n-a.n)[0];
+  if(dominant&&dominant.n/nearColors.length>.60&&nearColors.filter(c=>segDistance(c,fg,dominant.c)<7).length/nearColors.length>.93)ratios=Array(ratios.length).fill(contrast(t.color,hex(dominant.c)));
+  let low=ratios.filter(q=>q<target).length/ratios.length,sorted=ratios.sort((a,b)=>a-b),p10=sorted[Math.floor(sorted.length*.1)],hi=sorted[Math.floor(sorted.length*.9)];
   if(low>.12)fail.push({t,p10,low,target});else if(hi-p10>4||low>.025)mixed.push({t,p10,hi,low});
   if(edges>25&&darkBelow-darkAbove>edges*.09&&nearColors.some(c=>Math.max(...c)>100))shadow.push(t);
  }
@@ -165,6 +171,25 @@ const area=b=>b.w*b.h, intersect=(a,b)=>Math.max(0,Math.min(a.x+a.w,b.x+b.w)-Mat
 const union=bs=>{const x=Math.min(...bs.map(b=>b.x)),y=Math.min(...bs.map(b=>b.y));return{x,y,w:Math.max(...bs.map(b=>b.x+b.w))-x,h:Math.max(...bs.map(b=>b.y+b.h))-y}};
 const delta=(a,b)=>Math.hypot(...a.map((v,i)=>v-b[i]));
 function at(im,x,y){x=Math.round(x);y=Math.round(y);if(x<0||y<0||x>=im.width||y>=im.height)return null;let k=(y*im.width+x)*4;return Array.from(im.data.slice(k,k+3))}
+// Locate QR-like finder patterns even if the payload is not recoverable.
+// A recognized finder and dense neighboring binary grid constitute a review
+// candidate, never a fabricated destination.
+function qrLike(im){
+ const {width:w,height:h,data:d}=im,step=Math.max(1,Math.floor(Math.min(w,h)/600)),found=[];
+ const bit=(x,y)=>{if(x<0||y<0||x>=w||y>=h)return -1;let k=(y*w+x)*4,r=d[k],g=d[k+1],b=d[k+2];return Math.max(r,g,b)<85?1:Math.min(r,g,b)>220?0:-1};
+ const fit=a=>{let m=a.reduce((x,y)=>x+y,0)/7;return m>=2&&a.every((q,i)=>Math.abs(q/m-(i===2?3:1))<(i===2?.8:.55))?m:0};
+ for(let y=0;y<h;y+=step){let runs=[],start=0,last=bit(0,y);for(let x=1;x<=w;x++){let z=x===w?-2:bit(x,y);if(z===last)continue;runs.push({val:last,a:start,n:x-start});if(runs.length>5)runs.shift();start=x;last=z;
+  if(runs.length!==5||runs.some((q,i)=>q.val!==(i%2===0?1:0)))continue;
+  let m=fit(runs.map(q=>q.n));if(!m||m>Math.min(w,h)/16)continue;let cx=Math.round(runs[2].a+runs[2].n/2);if(bit(cx,y)!==1)continue;
+  let t=y,b=y;while(t>0&&bit(cx,t-1)===1)t--;while(b<h-1&&bit(cx,b+1)===1)b++;let u=t-1,v=b+1;while(u>=0&&bit(cx,u)===0)u--;while(v<h&&bit(cx,v)===0)v++;let a=u,z2=v;while(a>=0&&bit(cx,a)===1)a--;while(z2<h&&bit(cx,z2)===1)z2++;
+  let vm=fit([u-a,t-u-1,b-t+1,v-b-1,z2-v]);if(!vm||Math.abs(vm/m-1)>.45)continue;
+  let cy=(t+b)/2;if(found.some(q=>Math.hypot(q.x-cx,q.y-cy)<m*3))continue;found.push({x:cx,y:cy,m});if(found.length>=30)break;
+ }}
+ for(let f of found){for(let dx of [-1,1])for(let dy of [-1,1]){let n=0,changes=0,valid=0;
+  for(let j=4;j<19;j++){let last=-1;for(let i=4;i<19;i++){let v=bit(Math.round(f.x+dx*i*f.m),Math.round(f.y+dy*j*f.m));n++;if(v>=0){valid++;if(last>=0&&v!==last)changes++;last=v}else last=-1;}}
+  if(valid/n>.83&&changes/n>.23)return {x:Math.max(0,Math.min(f.x,f.x+dx*19*f.m)-4*f.m),y:Math.max(0,Math.min(f.y,f.y+dy*19*f.m)-4*f.m),w:23*f.m,h:23*f.m};
+ }}return null
+}
 function qrCheck(r,im){
  if(!asset.qrAudit){
   if(typeof globalThis.jsQR!=='function')asset.qrAudit={unavailable:true};
@@ -193,7 +218,7 @@ function qrCheck(r,im){
  }
  const a=asset.qrAudit;
  if(a.unavailable){set(r,'qr','review','QR decoder unavailable; no destination or clearance verified.','Scan any QR code and verify a four-module quiet zone.','Local QR decoding');return}
- if(!a.out.length)return; // absence of a decode is not proof of no code
+ if(!a.out.length){let b=qrLike(im);if(!b&&asset.pdf?.viewport){let p=asset.pdf.paths.find(p=>p.color&&Math.max(...rgb(p.color))<75&&p.commands.some(q=>q.length>1200));if(p){let q=bounds(p,asset.pdf.viewport);if(q.w/q.h>.9&&q.w/q.h<1.1&&q.w>25&&q.w<im.width*.65)b=q}}if(b)set(r,'qr','review','QR-like finder pattern and binary modules detected, but no payload could be decoded. Destination unknown.','Replace or test the original QR code; preserve a four-module quiet zone.','Local independent pattern detection and unsuccessful decode',[b]);return}
  const bad=a.out.some(q=>q.bad>.025||q.clipped>0),other=a.out.some(q=>!q.expected);
  const msg=a.out.map(q=>'Decoded: '+q.payload.slice(0,1000)+' · '+(q.host?'domain '+q.host:'non-web or unrecognized payload')+' · '+(q.bad>.025||q.clipped>0?'four-module quiet zone interrupted or clipped':'four-module light quiet zone appears clear')+(!q.expected?' · verify unexpected destination':'')).join(' | ');
  set(r,'qr',bad?'fail':other?'review':'pass',msg,'Keep at least four modules of uninterrupted quiet space; confirm the destination is intentional. Do not open unknown links automatically.','Local QR decode + sampled quiet zone; destination not visited',a.out.map(q=>q.b));
@@ -203,6 +228,14 @@ function design(r){
  let im=ctx.getImageData(0,0,canvas.width,canvas.height),W=im.width,H=im.height,pdf=asset.pdf,items=pdf?.items||[],ocr=(pdf?.ocr||asset.ocr)?.lines||[],paths=pdf?.paths?.map(p=>({...p,b:bounds(p,pdf.viewport)}))||[],images=pdf?.imageOps?.map(p=>({...p,b:bounds({...p,bounds:[0,0,1,1]},pdf.viewport)}))||[];
  qrCheck(r,im);
  if($('assetContext')?.value!=='owned')return r;
+ // Strong path shape match plus actual aspect ratio is direct distortion
+ // evidence. Raster quantization needs a minimum native size and tolerance.
+ for(let v of vectorLogosSafe()){let ratio=v.mark.w/v.mark.h;if(Math.abs(ratio/1.603-1)>.05&&v.score>=.95)set(r,'logo','fail','Vector W aspect ratio '+ratio.toFixed(3)+':1 differs '+Math.round(Math.abs(ratio/1.603-1)*100)+'% from the reference.','Restore the official untransformed lockup.','PDF vector path reference and measured transform',[v.box]);}
+ function vectorLogosSafe(){return asset.vectorLogoMatches||[]}
+ for(let c of (asset.logoFindings||[]).filter(c=>c.verified&&!c.distorted&&!c.rotated&&c.score>.95&&c.h>=28)){
+  let actual=c.box.w/3.742/c.h,err=Math.abs(actual/1.603-1);
+  if(err>.055&&r.find(q=>q.id==='logo')?.status!=='fail')set(r,'logo',err>.065&&c.h>=32?'fail':'review','Measured W aspect ratio '+actual.toFixed(3)+':1 differs about '+Math.round(err*100)+'% from the reference.','Compare the complete lockup with the original reference and restore proportions.','High-confidence raster W shape, measured aspect; resolution-aware tolerance',[c.box]);
+ }
  // Local contrast across each vector W and wordmark background, including split fills.
  for(let v of asset.vectorLogoMatches||[]){
   let mark=v.mark,b=v.box,backgrounds=[];
@@ -342,7 +375,7 @@ function design(r){
   }
   if(!c.verified)continue;
   let b=c.box,inline=ocr.filter(t=>t.confidence>=70&&/[a-z]{2}/i.test(t.label)&&!/^webflow$/i.test(t.label.trim())&&t.box.h>b.h*.45&&t.box.h<b.h*1.65&&Math.min(b.y+b.h,t.box.y+t.box.h)-Math.max(b.y,t.box.y)>Math.min(b.h,t.box.h)*.5&&(t.box.x<b.x-b.h*.42&&t.box.x+t.box.w>=b.x-b.h*.9||t.box.x+t.box.w>b.x+b.w+b.h*.42&&t.box.x<=b.x+b.w+b.h*.9)&&!isLogoText(t));
-  if(inline.length)addLogo('Logo is used inline in a copy sentence (“'+inline[0].label.slice(0,55)+'”).',union([b,inline[0].box]));
+  if(inline.length){const q=inline[0],prefix=/^.{0,5}Webflow\s+[A-Z]/.test(q.label)&&q.box.x>=b.x-b.h*.25;if(!prefix)addLogo('Logo is used inline in a copy sentence (“'+q.label.slice(0,55)+'”).',union([b,q.box]));else if(r.find(z=>z.id==='logo')?.status!=='fail')set(r,'logo','review','Logo next to a separate text block; verify it is not inserted into a sentence.','Keep the logo separate from copy.','OCR line merges adjacent elements; not proof of misuse',[union([b,q.box])]);}
  }
  for(let t of ocr.filter(t=>t.confidence>=75&&/^webflow$/i.test(t.label.trim())&&t.box.y<H*.40&&t.box.h>H*.02)){
   let b=t.box,near=logoCandidates.some(c=>!c.distorted&&!c.rotated&&Math.abs(c.box.y+b.h*.0-b.y)<Math.max(c.box.h,b.h)*.6&&c.box.x<b.x&&b.x-c.box.x<c.box.h*3);
@@ -362,7 +395,7 @@ function design(r){
   // Measure the separate glyph and W geometry, regardless of whether they
   // are aligned properly or stacked. The standard wordmark is ~80% of W height.
   let companion=logoCandidates.find(c=>!c.distorted&&!c.rotated&&c.score>.94&&((c.box.x<b.x&&Math.abs(c.box.y-b.y)<c.h*.55&&b.x-c.box.x<c.h*2.5)||(!c.verified&&c.box.y+c.box.h<=b.y+b.h*.15&&b.y-c.box.y-c.box.h<c.box.h*.8&&Math.abs(c.box.x+c.box.w/2-b.x-b.w/2)<b.w*.4)));
-  if(companion){
+  if(companion&&!companion.verified&&companion.h>=26){
    const mh=companion.h,mw=companion.verified?mh*1.594:companion.box.w,hr=b.h/mh,wr=b.w/mw;
    if(Math.abs(hr-.8)>.085||Math.abs(wr-2.60)>.32){proportions.push('Wordmark height '+Math.round(hr*100)+'% of W height (reference approximately 80%); wordmark width '+wr.toFixed(2)+'× W width (reference approximately 2.6×).');proportionBoxes.push(union([companion.box,b]))}
   }
@@ -379,6 +412,29 @@ function design(r){
   if(uniform||left<0&&b.x<W*.10)addLogo('Recognizable standalone wordmark lacks the required W symbol'+(left<0?'; the complete lockup cannot fit at this position and is missing or cropped.':'.'),b);
   else if(!logoCandidates.length)set(r,'logo','review','Recognizable wordmark, but the full W symbol/lockup could not be verified.','Inspect the original logo source for cropping, distortion or a missing icon.','OCR wordmark and reference shape search',[b]);
  }
+ // Compare visible wordmark extents with the official normalized lockup.
+ // PDF vector outlines establish expected bounds, but clipping can still hide
+ // glyphs without changing the paths. On PNGs use a uniform backdrop and
+ // adequate native resolution; marginal evidence goes to review.
+ for(let c of logoCandidates.filter(c=>!c.rotated&&!c.distorted&&c.score>.95&&c.h>=24)){
+  const v=vectorLogos.find(v=>intersect(v.mark,c.box)>area(v.mark)*.7),mark=v?.mark||{x:c.box.x,y:c.box.y,w:c.verified?c.box.w/3.742:c.box.w,h:c.h};
+  const bx=mark.x+mark.w*1.025,by=mark.y-mark.h*.08,ex=mark.x+mark.w*3.9,ey=mark.y+mark.h*1.08;
+  if(ex>W||by<0||ey>H)continue;
+  const bg=c.backHex?rgb(c.backHex):at(im,mark.x+mark.w*2.2,by), fg=c.wordHex?rgb(c.wordHex):bg&&Math.max(...bg)<110?[255,255,255]:[8,8,8];
+  if(!bg||delta(bg,fg)<110)continue;let l=Infinity,t=Infinity,rr=-Infinity,bb=-Infinity,n=0;
+  for(let y=Math.ceil(by);y<ey;y++)for(let x=Math.ceil(bx);x<ex;x++){let p=at(im,x,y);if(p&&delta(p,fg)<30){l=Math.min(l,x);t=Math.min(t,y);rr=Math.max(rr,x);bb=Math.max(bb,y);n++}}
+  if(n<40||!Number.isFinite(l))continue;let wb={x:l,y:t,w:rr-l+1,h:bb-t+1},expected=v?.word||{x:mark.x+mark.w*1.125,y:mark.y+mark.h*.1,w:mark.w*2.617,h:mark.h*.806},dw=(expected.w-wb.w)/expected.w,dh=(expected.h-wb.h)/expected.h;
+  if(Math.abs(l-expected.x)>mark.h*.22||Math.abs(t-expected.y)>mark.h*.25)continue;
+  const fullRatio=(rr+1-mark.x)/mark.h,markRatio=mark.w/mark.h,fullStretch=fullRatio/(1080/180.027)-1;
+  if(c.verified&&c.wordConfidence>.65&&c.h>=28&&fullStretch>.055&&markRatio/1.603-1>.03&&Math.abs(wb.w/mark.w/2.617-1)<.08)
+   addLogo('Complete lockup is stretched horizontally about '+Math.round(fullStretch*100)+'% relative to the official proportions; both symbol and wordmark corroborate the transform.',union([mark,wb]));
+
+  if(dw>.12&&dh>.10&&!c.verified&&wb.h/mark.h<.74&&wb.w/mark.w<2.35){proportions.push('Visible wordmark is '+Math.round(wb.h/mark.h*100)+'% of W height and '+(wb.w/mark.w).toFixed(2)+'× W width; reference ≈80% and 2.6×.');proportionBoxes.push(union([mark,wb]));}
+  else if(dw>.045&&dw<.20&&Math.abs(dh)<.16&&c.verified&&c.wordConfidence<.87&&expected.x+expected.w-(rr+1)>Math.max(2,mark.h*.13)){
+   let ob=union([mark,expected]),ev='Visible wordmark ends '+Math.round(expected.x+expected.w-rr-1)+' px before the expected reference edge; possible trailing-edge crop.';
+   if(v?.word&&dw>.05)addLogo(ev,ob);else if(r.find(z=>z.id==='logo')?.status!=='fail')set(r,'logo','review',ev,'Compare the trailing wordmark against the official asset.','Reference-normalized visible glyph extent; verify clipping',[ob]);
+  }
+ }
  if(effects.length)set(r,'logoEffects','fail',effects.join(' '),'Remove glows, drop shadows and other decorative treatments from the logo. Keep the official flat asset unchanged; illustration shading is allowed.','Localized logo-edge fade and secondary glyph-adjacent colors',effectBoxes);
  if(proportions.length)set(r,'logoProportions','fail',proportions.join(' '),'Use the complete official lockup; do not independently resize the mark or wordmark.','Reference W bounds and recognized wordmark geometry',proportionBoxes);
  if(violations.length){const old=r.find(q=>q.id==='logo');if(old?.status==='fail'&&!violations.includes(old.evidence)){violations.unshift(old.evidence);logoBoxes.push(...(old.boxes||[]))}set(r,'logo','fail',violations.join(' '),'In brand-owned assets use the complete unmodified horizontal logo, never crop, stretch, rotate, stack or insert it into a sentence.','High-confidence reference shape and OCR layout geometry',logoBoxes)}
@@ -390,9 +446,26 @@ function design(r){
   for(let y=step;y<H-step;y+=step)for(let x=step;x<W-step;x+=step){let col=at(im,x,y);if(!col||delta(col,tc)>24)continue;total++;let neighbor=at(im,x+step,y);if(neighbor&&delta(col,neighbor)<10)stable++}
   let share=stable/((W/step)*(H/step));if(share>=.0026&&stable/Math.max(1,total)>.72)flatColors.push({family,share});
  }
+ // Small deliberate swatches count even below global area threshold.
+ for(let [family,token] of PALETTE){
+  if(flatColors.some(q=>q.family===family))continue;
+  let ref=rgb(token),vec=paths.find(p=>p.color===token&&p.b.w>=3&&p.b.h>=3&&area(p.b)>16&&area(p.b)<W*H*.015);
+  if(vec){flatColors.push({family,share:area(vec.b)/(W*H),box:vec.b});continue}
+  if(pdf?.images||pdf?.shading)continue;
+  // A connected solid swatch of at least 12 native pixels, with a uniform
+  // surrounding field, avoids incidental antialias edges and photo noise.
+  const w=W,h=H,mark=new Uint8Array(w*h),seen=new Uint8Array(w*h);
+  for(let k=0;k<mark.length;k++){let j=k*4;mark[k]=im.data[j+3]>235&&Math.abs(im.data[j]-ref[0])<=2&&Math.abs(im.data[j+1]-ref[1])<=2&&Math.abs(im.data[j+2]-ref[2])<=2?1:0}
+  for(let k=0;k<mark.length;k++){if(!mark[k]||seen[k])continue;let q=[k],l=w,t=h,rr=0,bb=0;seen[k]=1;
+   for(let i=0;i<q.length;i++){let a=q[i],x=a%w,y=Math.floor(a/w);l=Math.min(l,x);rr=Math.max(rr,x);t=Math.min(t,y);bb=Math.max(bb,y);for(let j of [x>0?a-1:-1,x<w-1?a+1:-1,y>0?a-w:-1,y<h-1?a+w:-1])if(j>=0&&mark[j]&&!seen[j]){seen[j]=1;q.push(j)}}
+   let bw=rr-l+1,bh=bb-t+1;if(q.length<12||bw<4||bh<4||q.length/(bw*bh)<.47||bw/bh<.4||bw/bh>2.5||q.length>W*H*.003)continue;
+   let ring=[[l-3,t-3],[rr+3,t-3],[l-3,bb+3],[rr+3,bb+3],[l-3,(t+bb)/2],[rr+3,(t+bb)/2]].map(([x,y])=>at(im,x,y));if(ring.some(x=>!x)||ring.some(x=>delta(x,ring[0])>12))continue;
+   flatColors.push({family,share:q.length/(W*H),box:{x:l,y:t,w:bw,h:bh}});break
+  }
+ }
  const logoBlue=logoCandidates.some(c=>c.kind==='blue'&&(c.verified||c.distorted||c.rotated))||(asset.vectorLogoMatches||[]).some(c=>colorClass(rgb(c.color))==='Blue');
  if(logoBlue&&!flatColors.some(x=>x.family==='Blue'))flatColors.push({family:'Blue',share:0,logo:true});
- if(flatColors.length>1)set(r,'accent','fail','Multiple deliberate accent colors: '+flatColors.map(c=>c.family+(c.logo?' (logo)': ' '+(c.share*100).toFixed(1)+'%')).join(' · ')+'. The logo color counts; only one accent is allowed.','Use black, white and exactly one approved accent; when another accent is chosen, use an appropriate monochrome logo.','Flat token-color regions and reference logo evidence',flatColors.flatMap(c=>pixelReport.clusters(c.family)).slice(0,8));
+ if(flatColors.length>1)set(r,'accent','fail','Multiple deliberate accent colors: '+flatColors.map(c=>c.family+(c.logo?' (logo)': ' '+(c.share*100).toFixed(c.share<.001?3:1)+'%')).join(' · ')+'. The logo color counts; only one accent is allowed.','Use black, white and exactly one approved accent; when another accent is chosen, use an appropriate monochrome logo.','Flat token-color regions and reference logo evidence',flatColors.flatMap(c=>c.box?[c.box]:pixelReport.clusters(c.family)).slice(0,8));
  // Smooth full-bleed, chromatic gradient background: compare four outer
  // strips away from text. A continuous transition across all four edges is
  // stronger evidence than color variation in photos or textured illustrations.
@@ -400,7 +473,7 @@ function design(r){
  const isSmooth=line=>line.every(c=>c&&Math.max(...c)-Math.min(...c)>65)&&delta(line[0],line.at(-1))>55&&line.slice(1).every((c,i)=>delta(c,line[i])<24);
  const smooth=edgeLines.filter(isSmooth),parallel=[[edgeLines[0],edgeLines[1]],[edgeLines[2],edgeLines[3]]].some(([a,b])=>isSmooth(a)&&isSmooth(b)&&a.filter((c,i)=>delta(c,b[i])<23).length/a.length>.85);
  if((smooth.length>=3||parallel)&&r.find(x=>x.id==='gradients')?.status!=='fail')set(r,'gradients','fail','Continuous chromatic transitions across matching outer edges indicate a full-bleed gradient fill.','Replace the gradient graphic background with an approved flat single-color fill; photographic lighting is not penalized.','Continuous pixel-color transitions on unobstructed outer strips',[{x:0,y:0,w:W,h:H}]);
- const marginHits=textLines.filter(t=>Math.min(t.box.x,t.box.y,W-t.box.x-t.box.w,H-t.box.y-t.box.h)<safe-4);
+ const marginHits=textLines.filter(t=>!(items.length&&pageLogos.some(q=>intersect(q.box,t.box)>area(q.box)*.25))&&Math.min(t.box.x,t.box.y,W-t.box.x-t.box.w,H-t.box.y-t.box.h)<safe-4);
  if(marginHits.length){
   const clip=marginHits.filter(t=>Math.min(t.box.x,t.box.y,W-t.box.x-t.box.w,H-t.box.y-t.box.h)<3);
   set(r,'margin','fail',marginHits.length+' OCR text line(s) enter the '+Math.round(safe/Math.min(W,H)*100)+'% safe inset'+(clip.length?'; '+clip.length+' reach the page boundary and may be clipped':'')+'. Example: “'+marginHits[0].label.slice(0,75)+'”.','Move text inside the inset on all sides. Only background art may bleed.','Inspector text-safe policy; raster OCR text geometry (not source fonts)',marginHits.map(t=>t.box).slice(0,12))
@@ -433,6 +506,28 @@ function design(r){
   set(r,'obstruction','review','Separate foreground image layer(s) cross the composition'+(textHits.length?'; intersects '+textHits.length+' OCR text region(s)':'')+(logoHits.length?'; intersects the logo or expected lockup footprint':'')+'. Verify actual obstruction.','Move foreground art away from protected content; check legibility and logo clearance.','PDF image stacking and bounding regions; transparent bounds may overstate overlap',[...logoHits,...textHits.map(t=>t.box),...front.map(x=>x.b)].slice(0,14))
  }
  else set(r,'obstruction','review','Check for artwork over text, logos or calls to action.','Keep protected content legible and unobstructed; intentional backgrounds may sit behind text.','Creative review; image bounds alone cannot prove occlusion');
+ // On flattened art, a flat colored band abruptly interrupting a short
+ // headline and extending into the next headline's column is a review cue.
+ if(!items.length){const big=Math.max(0,...textLines.map(t=>t.box.h)),heads=textLines.filter(t=>t.box.h>=big*.65).sort((a,b)=>a.box.y-b.box.y);
+  for(let i=0;i<heads.length-1;i++){let a=heads[i].box,b=heads[i+1].box;if(Math.abs(a.x-b.x)>W*.025||b.y-a.y>big*1.7||a.w>b.w*.75)continue;let cy=Math.round(a.y+a.h*.55),start=Math.ceil(a.x+a.w+2),end=Math.min(W-1,Math.floor(b.x+b.w));
+   for(let x=start;x<end;x+=2){let c=at(im,x,cy);if(!c||Math.max(...c)-Math.min(...c)<80)continue;let rr=x;while(rr<end&&delta(at(im,rr,cy),c)<14)rr++;if(rr-x<a.h*.8)continue;
+    let xx=Math.round((x+rr)/2),top=cy,bot=cy;while(top>0&&delta(at(im,xx,top-1),c)<14)top--;while(bot<H-1&&delta(at(im,xx,bot+1),c)<14)bot++;
+    if(bot-top>a.h*.45&&top<a.y+a.h*.8&&bot>a.y+a.h*.4&&top>a.y-a.h*.5&&bot<a.y+a.h*1.4){set(r,'obstruction','review','Flat graphic crosses the headline line and may obscure missing letters. Inspect the marked region.','Keep foreground graphics off protected text.','Raster OCR truncation and adjacent flat color band',[a,{x,y:top,w:rr-x,h:bot-top+1}]);break}
+   }
+  }
+ }
+ // Verify foreground vector fills drawn after text and intersecting glyph
+ // geometry. Restrict to substantial overlapping regions with matching
+ // rendered fill pixels, avoiding text's own background and tiny edges.
+ if(items.length){const overlaps=[];
+  for(let t of items.filter(t=>t.box&&Number.isFinite(t.operatorIndex)))for(let p of paths.filter(p=>p.index>t.operatorIndex&&p.color&&p.b.w>t.box.h*.5&&p.b.h>t.box.h*.20)){
+   let b=t.box,ov=intersect(b,p.b)/area(b);if(ov<.15||ov>.95||p.b.w>W*.9||p.b.h>H*.8||t.color===p.color)continue;
+   let l=Math.max(b.x,p.b.x),top=Math.max(b.y,p.b.y),rr=Math.min(b.x+b.w,p.b.x+p.b.w),bb=Math.min(b.y+b.h,p.b.y+p.b.h),n=0,hit=0,fg=rgb(p.color);
+   for(let y=top+1;y<bb-1;y+=Math.max(1,(bb-top)/10))for(let x=l+1;x<rr-1;x+=Math.max(1,(rr-l)/12)){let q=at(im,x,y);if(q){n++;if(delta(q,fg)<13)hit++}}
+   if(n>=12&&hit/n>.82)overlaps.push({t,p,ov});
+  }
+  if(overlaps.length)set(r,'obstruction','review',overlaps.length+' foreground vector fill(s) overlap text drawn earlier; “'+overlaps[0].t.label+'” has '+Math.round(overlaps[0].ov*100)+'% bounding-box overlap.','Move foreground graphics away from copy; inspect the visible glyphs.','PDF paint order, source text bounds and visible fill samples',overlaps.flatMap(q=>[q.t.box,q.p.b]).slice(0,10));
+ }
  // Raster CTA candidates: detect small filled controls with a contrasting
  // central, text-like cluster. No need for a successfully OCR'd button label.
  function rasterButtons(){
@@ -452,22 +547,35 @@ function design(r){
     const x0=l+Math.round(bw*.14),x1=r-Math.round(bw*.14),y0=t+Math.round(bh*.19),y1=b-Math.round(bh*.19);
     for(let x=x0;x<=x1;x++){let hit=0;for(let y=y0;y<=y1;y++){let px=atp(x,y);centerN++;if(delta(px,ref)>85){hit++;ink++;inkColors.push(px)}}cols.push(hit>0)}
     let runs=cols.reduce((n,c,k)=>n+(c&&(k===0||!cols[k-1])?1:0),0);
-    if(runs<3||ink/Math.max(1,centerN)<.035||ink/Math.max(1,centerN)>.54)continue;
+    const candidateBox={x:l/scale,y:t/scale,w:bw/scale,h:bh/scale},label=(ocr||[]).find(t=>/^(start|learn|try|get|book|see|sign|join|explore|contact|request|read|watch|discover|build)\b/i.test(t.label)&&intersect(candidateBox,t.box)>area(t.box)*.85);if((runs<3||ink/Math.max(1,centerN)<.035||ink/Math.max(1,centerN)>.54)&&!label)continue;
     for(let y=y0;y<=y1;y++){let hits=0;for(let x=x0;x<=x1;x++)if(delta(atp(x,y),ref)>85)hits++;if(hits>1)inkRows.push(y)}
-    if(!inkRows.length||inkRows.at(-1)-inkRows[0]>bh*.64)continue;
+    if((!inkRows.length||inkRows.at(-1)-inkRows[0]>bh*.64)&&!label)continue;
     let insets=[];for(let f of [.065,.12])for(let y of [t+Math.round((bh-1)*f),b-Math.round((bh-1)*f)]){
      let a=l,z=r;while(a<r&&!m[y*w+a])a++;while(z>l&&!m[y*w+z])z--;if(a<z)insets.push((a-l+r-z)/2/bh)
     }
     if(insets.length<4)continue;
-    const cornerInset=insets.reduce((s,v)=>s+v,0)/insets.length,pill=cornerInset>.13;
+    const cornerInset=insets.reduce((s,v)=>s+v,0)/insets.length,pill=cornerInset>.13&&runs>=3;
     let fgBins=new Map();for(let c of inkColors){let k=c.map(n=>Math.round(n/16)).join(','),v=fgBins.get(k)||{c,n:0};v.n++;fgBins.set(k,v)}
     let native={x:(l+bw*.12)/scale,y:(t+bh*.17)/scale,w:bw*.76/scale,h:bh*.66/scale};
     let endpoint=solidEndpoint(native,ref),contrastRatio=endpoint?contrast(hex(endpoint.color),token):null;
-    out.push({box:{x:l/scale,y:t/scale,w:bw/scale,h:bh/scale},pill,cornerInset,color:name,contrastRatio,runs,labelFraction:(cols.lastIndexOf(true)-cols.indexOf(true)+1)/bw});
+    out.push({box:{x:l/scale,y:t/scale,w:bw/scale,h:bh/scale},pill,cornerInset,color:name,contrastRatio,runs,labelFraction:label?label.box.w/candidateBox.w:(cols.lastIndexOf(true)-cols.indexOf(true)+1)/bw});
    }
   }return out.sort((a,b)=>b.box.y-a.box.y).slice(0,5)
  }
  const detectedButtons=asset.ctaCandidates||(asset.ctaCandidates=rasterButtons());
+ // Recover CTA from explicit text even when the shape is overpadded
+ // or overlaps an illustration: find a flat filled rectangle around label.
+ const action=t=>/^(start|learn|try|get|book|see|sign|join|explore|contact|request|read|watch|discover|build)\b/i.test(t.label||'')&&t.label.length<45;
+ for(let t of [...items,...ocr].filter(t=>t.box&&action(t))){
+  if(detectedButtons.some(q=>intersect(q.box,t.box)>area(t.box)*.7))continue;
+  let b=t.box,p=paths.find(p=>p.b.w/p.b.h>1.5&&p.b.w<W*.85&&p.b.h<H*.26&&intersect(p.b,b)>area(b)*.8&&area(p.b)>area(b)*1.5);
+  if(p){detectedButtons.push({box:p.b,pill:false,contrastRatio:null,labelFraction:b.w/p.b.w});continue}
+  const cy=Math.round(b.y+b.h/2),cx=Math.round(b.x+b.w/2),sample=at(im,b.x-3,cy);if(!sample||Math.max(...sample)-Math.min(...sample)<60)continue;
+  let l=Math.floor(b.x-3),rr=Math.ceil(b.x+b.w+3),top=cy,bot=cy;
+  while(l>0&&delta(at(im,l-1,cy),sample)<16)l--;while(rr<W-1&&delta(at(im,rr+1,cy),sample)<16)rr++;
+  const xx=Math.round((l+b.x)/2);while(top>0&&delta(at(im,xx,top-1),sample)<16)top--;while(bot<H-1&&delta(at(im,xx,bot+1),sample)<16)bot++;
+  if(rr-l>b.w*1.15&&bot-top>b.h*1.2&&rr-l<W*.8&&bot-top<H*.28&&((rr-l)/(bot-top))>1.5)detectedButtons.push({box:{x:l,y:top,w:rr-l+1,h:bot-top+1},pill:false,contrastRatio:null,labelFraction:b.w/(rr-l+1)});
+ }
  // Filled accent rectangle around one short label: report excessive whitespace as review.
  const ctas=paths.filter(x=>colorClass(rgb(x.color))==='Blue'&&x.b.w/x.b.h>2&&x.b.w/x.b.h<12&&area(x.b)<W*H*.18);
  let candidates=[];for(let p of ctas)for(let t of items){if(!t.box||t.label.length>65||intersect(p.b,t.box)<area(t.box)*.8)continue;let ratio=t.box.w/p.b.w;if(ratio<.5)candidates.push({p,t,ratio})}
@@ -475,15 +583,19 @@ function design(r){
  else set(r,'cta','review','Check any CTA for appropriate size, padding, alignment, font, label and hierarchy.','Use a clear action, approved typography and intentional spacing.','General design-quality review');
  if(detectedButtons.length){
   let pills=detectedButtons.filter(q=>q.pill),low=detectedButtons.filter(q=>q.contrastRatio!==null&&q.contrastRatio<4.5);
-  const q=detectedButtons[0],prior=r.find(z=>z.id==='cta'),body=textLines.filter(t=>t.box.y+t.box.h<q.box.y&&t.box.y>q.box.y-H*.6&&Math.abs(t.box.x-q.box.x)<W*.09&&t.label.length>9),xs=body.map(t=>t.box.x).sort((a,b)=>a-b),align=xs[Math.floor(xs.length/2)],offset=Number.isFinite(align)&&Math.abs(align-q.box.x)>W*.02;
+  const q=detectedButtons[0],prior=r.find(z=>z.id==='cta'),lines=(items.length?items:textLines).filter(t=>t.box&&t.label.length>9&&t.box.y+t.box.h<q.box.y&&!action(t)&&!isLogoText(t)),xs=lines.map(t=>t.box.x).sort((a,b)=>a-b);
+  const col=xs.find(x=>xs.filter(y=>Math.abs(y-x)<W*.009).length>=2),column=Number.isFinite(col)?xs.filter(x=>Math.abs(x-col)<W*.009):[],align=column.length?column[Math.floor(column.length/2)]:null;
+  const centered=lines.length>=2&&lines.every(t=>Math.abs(t.box.x+t.box.w/2-W/2)<W*.035)&&Math.abs(q.box.x+q.box.w/2-W/2)<W*.04;
+  const offset=!centered&&align!==null&&Math.abs(align-q.box.x)>Math.max(3,W*.009);
+
   let notes=[];
   if(pills.length)notes.push(pills.length+' pill-shaped button candidate(s): strongly rounded ends differ from the slightly rounded rectangles in published campaign examples.');
   if(low.length)notes.push(low.map(q=>'Button label contrast '+q.contrastRatio.toFixed(2)+':1 (4.5:1 accessibility threshold)').join('; ')+'.');
   const confirmedLow=low.filter(q=>q.labelFraction>=.48&&q.contrastRatio<4.45);
   if(confirmedLow.length){const oldContrast=r.find(z=>z.id==='contrast'),e=confirmedLow.map(q=>'CTA '+q.contrastRatio.toFixed(2)+':1').join('; ');set(r,'contrast','fail',e+' — below 4.5:1 accessibility threshold.'+(oldContrast?.status==='fail'?' '+oldContrast.evidence:''),'Increase CTA foreground/background contrast.','Accessibility check · native pixel foreground endpoint and flat button fill; not a Webflow rule',confirmedLow.map(q=>q.box))}
 
-  const oversized=detectedButtons.filter(x=>x.labelFraction<.42);if(oversized.length)notes.push(oversized.length+' CTA label(s) occupy less than 42% of button width; check excessive horizontal padding.');
-  if(offset)notes.push('CTA is offset from the nearby text column.');
+  const oversized=detectedButtons.filter(x=>x.labelFraction<.55);if(oversized.length)notes.push(oversized.length+' CTA label(s) occupy less than 55% of button width; check excessive horizontal padding.');
+  if(offset)notes.push('CTA is offset from the repeated text column by '+Math.round(Math.abs(align-q.box.x)*asset.width/W)+' '+(asset.type==='PDF'?'pt':'px')+'.');if(offset&&q.box.y<H*.80&&q.box.x>W*.20)notes.push('CTA sits mid-art, away from the copy column; review placement and hierarchy.');
   if(prior?.evidence?.includes('occupies only'))notes.push(prior.evidence);
   if(!notes.length)notes.push(detectedButtons.length+' filled button candidate(s); corner geometry is consistent with modest rounding. Verify copy, accessibility, and alignment.');
   set(r,'cta','review',notes.join(' '),'Prefer subtly rounded rectangular buttons based on observed Webflow marketing assets. Confirm appropriate labels, padding, placement and contrast; pill shapes are review-only, not a published violation.','Raster component bounds, edge curvature and central contrast; reference-based guidance', (pills.length?pills:detectedButtons).map(x=>x.box));
@@ -501,6 +613,10 @@ function design(r){
  const gaps=[],horizontal=(a,b)=>Math.max(0,Math.min(a.x+a.w,b.x+b.w)-Math.max(a.x,b.x)),near=(a,b)=>horizontal(a,b)>=Math.min(a.w,b.w)*.20;
  const gap=(a,b)=>b.y-a.y-a.h;
  const record=(type,a,b,d,min)=>{if(d>=-Math.min(a.h,b.h)*.12&&d<min*(type.includes('CTA')?.92:1))gaps.push({type,a,b,d,min})};
+ // Grid consistency independent of the absolute safe margin. Require
+ // two repeated text lefts, and ignore centered compositions.
+ const gridLines=(items.length?items:textLines).filter(t=>t.box&&t.label.length>9&&!isButtonText(t)&&!isLogoText(t)),xsGrid=gridLines.map(t=>t.box.x).sort((a,b)=>a-b),anchor=xsGrid.find(x=>xsGrid.filter(y=>Math.abs(y-x)<W*.008).length>=3);
+ if(anchor!==undefined)for(let l of pageLogos){let b=l.box,deltaX=Math.abs(b.x-anchor);if(deltaX>Math.max(3,W*.009)&&deltaX<W*.08&&Math.abs(b.x+b.w/2-W/2)>W*.05){set(r,'placement','review','Logo is offset '+Math.round(deltaX*asset.width/W)+' '+(asset.type==='PDF'?'pt':'px')+' from the repeated text column.','Align the lockup to the intended grid, unless the offset is deliberate.','Detected reference logo and repeated text column geometry',[b]);break}}
  // Compare outer edges of typographic blocks. Same-size wrapped headline
  // lines remain one block; the nearest line to each other component counts.
  for(let mark of pageLogos){
