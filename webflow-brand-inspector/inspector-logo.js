@@ -100,5 +100,20 @@ function auditFonts(r){
  else r[id]=reviewRule('font','Recognized family declarations: '+identities.filter(f=>f.kind==='approved').map(f=>f.raw).join(', ')+(ambiguous.length?'. Additional unknown font declarations.':'.')+' Visual font identity is not proven for outlined or rasterized type.','Use WF Visual Sans Semibold headings and Regular body, or Poppins Semibold headings and Inter Regular body. Verify actual typographic roles.',src+' · strict family-name allowlist');
  return r.sort((a,b)=>({fail:0,review:1,pass:2}[a.status]-{fail:0,review:1,pass:2}[b.status]));
 }
-analyze=()=>auditFonts(auditLogos(priorAnalyze()));
+/* A scoped precedent from Webflow's published CMS ebook, p. 19.
+   This is an Inspector policy exception, not a change to Webflow's written rules. */
+function auditEditorialEyebrows(r){
+ if(!asset?.pdf||$('assetContext')?.value!=='owned')return r;
+ const items=asset.pdf.items||[],biggest=Math.max(0,...items.map(t=>t.size||0));
+ const chromatic=t=>{if(!t.color)return false;let c=rgb(t.color);return Math.max(...c)-Math.min(...c)>=14};
+ const isEyebrow=t=>{let label=String(t.label||'').trim();return t.color?.toUpperCase()==='#146EF5'&&label.length>=3&&label.length<=65&&/[A-Z]/.test(label)&&label===label.toUpperCase()&&t.size>0&&t.size<=biggest*.55&&!!t.box};
+ const allowed=items.filter(isEyebrow),bad=items.filter(t=>chromatic(t)&&!isEyebrow(t));if(!allowed.length)return r;
+ let i=r.findIndex(x=>x.id==='text');if(i<0)return r;
+ const src='PDF text-fill operators + published Webflow CMS ebook p.19 (observed exception)',note=' '+allowed.length+' short blue uppercase label(s) match the ebook precedent.';
+ if(bad.length){r[i]=measuredRule('text',false,bad.length+' non-exempt colored text run(s): '+bad.slice(0,4).map(t=>'“'+t.label.slice(0,38)+'” '+t.color).join(' · ')+'.'+note,'Reserve blue for short editorial eyebrows; change other colored copy to black or white.',src,bad.map(t=>t.box).filter(Boolean).slice(0,14))}
+ else if(items.some(t=>!t.color||(!chromatic(t)&&distance(rgb(t.color),rgb('#000000'))>16&&distance(rgb(t.color),rgb(INK))>16&&distance(rgb(t.color),rgb(WHITE))>16)))r[i]=reviewRule('text','No non-exempt chromatic text detected.'+note+' Unmatched or gray copy still needs review.','Verify remaining text and confirm editorial label roles.',src,allowed.map(t=>t.box))
+ else r[i]=measuredRule('text',true,'Neutral copy;'+note,'Use the exception only for brief editorial labels, not headlines or body copy.',src);
+ return r.sort((a,b)=>({fail:0,review:1,pass:2}[a.status]-{fail:0,review:1,pass:2}[b.status]));
+}
+analyze=()=>auditEditorialEyebrows(auditFonts(auditLogos(priorAnalyze())));
 })();
