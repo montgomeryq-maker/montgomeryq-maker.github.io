@@ -33,7 +33,7 @@ const role=(t,largest)=>isLabel(t)&&t.size<=largest*.55?'label':t.size>=largest*
 function fonts(r,items){
  const largest=Math.max(...items.map(t=>t.size||0)),bad=[];
  for(let t of items){if(!t.font)continue;let name=t.font.toLowerCase().replace(/[ _-]/g,'');let kind=role(t,largest),valid=null;
-  if(name.startsWith('poppins'))valid=kind==='label'?/poppins(?:medium|semibold)$/.test(name):kind==='headline'?/poppinssemibold$/.test(name):false;
+  if(name.startsWith('poppins'))valid=kind==='label'?/poppins(?:medium|semibold)$/.test(name):kind==='headline'?/poppinssemibold$/.test(name):/poppins(?:medium|semibold)$/.test(name)?null:false;
   else if(name.startsWith('inter'))valid=kind==='body'?/^inter(?:regular)?$/.test(name):kind==='label'?/^inter(?:medium|semibold|regular)?$/.test(name):false;
   else if(name.startsWith('wfvisualsans')){if(/italic|light|extrabold|(?<!semi)bold|black|heavy/.test(name))valid=false;else if(kind==='headline'&&/regular$/.test(name))valid=items.filter(q=>q.font===t.font&&role(q,largest)==='headline').length>=3;else if(kind==='body'&&/semibold|medium/.test(name))valid=null}
   else valid=false;
@@ -236,6 +236,22 @@ function design(r){
  for(let t of standaloneWords)if(!pageLogos.some(q=>intersect(q.box,t.box)>area(t.box)*.6))pageLogos.push({box:t.box,h:t.box.h,standalone:true});
  const isLogoText=t=>pageLogos.some(q=>{let b=q.box,ov=intersect(b,t.box)/Math.max(1,area(t.box));return ov>.76&& (logoWord(t)||ov>.93)&&t.box.h<=b.h*1.5;});
  const textLines=ocr.filter(t=>t.confidence>=70&&/[a-z]{2}/i.test(t.label)&&!isLogoText(t)&&!/^.{0,2}ebf.{0,5}$/i.test(t.label)&&!asset.qrAudit?.out?.some(q=>intersect(q.b,t.box)>area(t.box)*.5));
+ // Estimate a solid foreground endpoint on a flat background. Use exact
+ // full-resolution colors (downsampled anti-alias colors are unreliable).
+ function solidEndpoint(b,bg){
+  const counts=new Map();let n=0,ink=0;
+  const step=Math.max(1,Math.floor(Math.sqrt(area(b)/100000)));
+  for(let y=Math.max(0,Math.ceil(b.y));y<Math.min(H,b.y+b.h);y+=step)for(let x=Math.max(0,Math.ceil(b.x));x<Math.min(W,b.x+b.w);x+=step){
+   const c=at(im,x,y);if(!c)continue;n++;const d=delta(c,bg);if(d<23)continue;ink++;
+   const k=hex(c),v=counts.get(k)||{color:c,n:0,d};v.n++;counts.set(k,v);
+  }
+  if(ink<12||ink>n*.78)return null;
+  const supported=[...counts.values()].filter(v=>v.n>=Math.max(5,ink*.012)).sort((a,b)=>b.d-a.d);
+  if(!supported.length)return null;
+  const top=supported[0],near=supported.filter(v=>delta(v.color,top.color)<16);
+  if(near.reduce((a,v)=>a+v.n,0)<Math.max(8,ink*.035))return null;
+  return top;
+ }
  // OCR-guided solid-glyph analysis. Avoid attempting a font identity from pixels.
  if(ocr.length){
   const evidence=[];
@@ -246,15 +262,18 @@ function design(r){
    for(let y=b.y;y<b.y+b.h;y+=step)for(let x of [b.x-edge,b.x+b.w+edge]){let c=at(im,x,y);if(c)ring.push(c)}
    const bins=(cs,q=12)=>{let m=new Map();for(let c of cs){let k=c.map(x=>Math.round(x/q)).join(','),v=m.get(k)||{n:0,c};v.n++;m.set(k,v)}return [...m.values()].sort((a,b)=>b.n-a.n)};
    let bg=bins(ring)[0];if(!bg||bg.n/ring.length<.87)continue;
-   let inside=[],n=0;for(let y=b.y;y<b.y+b.h;y+=step)for(let x=b.x;x<b.x+b.w;x+=step){let c=at(im,x,y);if(!c)continue;n++;if(delta(c,bg.c)>18)inside.push(c)}
-   let fg=bins(inside).filter(q=>q.n>=n*.025&&q.n>=8);if(!fg.length||inside.length/n>.68)continue;
-   // Most frequent solid text color(s), excluding minor antialiasing.
-   let solids=fg.filter(q=>q.n>=fg[0].n*.3).slice(0,4);
-   let chromatic=solids.filter(q=>Math.max(...q.c)-Math.min(...q.c)>45);
-   let largest=Math.max(...textLines.map(q=>q.box.h)),eyebrow=t.label===t.label.toUpperCase()&&t.label.length<=65&&b.h<largest*.55;
-   let badColor=chromatic.some(q=>!(eyebrow&&delta(q.c,rgb('#146EF5'))<24));
-   let ratio=contrast(hex(solids[0].c),hex(bg.c)),target=b.h<largest*.55?4.5:3;
-   evidence.push({t,badColor,ratio,target,colors:chromatic.map(q=>hex(q.c)),bg:hex(bg.c)});
+   // Estimate the opaque glyph endpoint from native pixels, not the most
+   // frequent edge shade. Repeated exact endpoint colors are stronger than
+   // anti-aliased mixtures; weak evidence stays unscored.
+   const fg=solidEndpoint(b,bg.c);
+   if(!fg)continue;
+   const largest=Math.max(...textLines.map(q=>q.box.h)),eyebrow=t.label===t.label.toUpperCase()&&t.label.length<=65&&b.h<largest*.55;
+   const isCTA=/^(?:start|learn|try|get|book|see|sign|join|explore|contact|request|read|watch|discover|build)\b/i.test(t.label)&&t.label.length<40;
+   const color=fg.color, chromatic=Math.max(...color)-Math.min(...color)>45;
+   const badColor=chromatic&&!isCTA&&!(eyebrow&&delta(color,rgb('#146EF5'))<24);
+   const ratio=contrast(hex(color),hex(bg.c)),target=isCTA||b.h<largest*.55?4.5:3;
+   evidence.push({t,badColor,ratio,target,colors:badColor?[hex(color)]:[],bg:hex(bg.c)});
+
   }
   const bad=evidence.filter(q=>q.badColor),low=evidence.filter(q=>q.ratio<q.target);
   if(bad.length&&r.find(q=>q.id==='text')?.status!=='fail')set(r,'text','fail',bad.length+' OCR text region(s) have sampled chromatic glyph colors: '+bad.slice(0,3).map(q=>'“'+q.t.label.slice(0,35)+'” '+q.colors.join('/')).join(' · ')+'.','Verify visible heading and body colors; neutral copy is the default and short blue editorial eyebrows are a documented exception.','OCR region + dominant pixel clusters; color attribution is estimated',bad.map(q=>q.t.box));
@@ -337,7 +356,7 @@ function design(r){
     let ink=0,n=0;for(let x=b.x;x<b.x+b.w;x+=dx){let c=at(im,x,y);if(!c)continue;n++;if(delta(c,bg)>90)ink++}rows.push({y,ratio:ink/Math.max(1,n)});
    }
    const last=rows.filter(q=>q.ratio>.018).at(-1);
-   if(last&&last.ratio>.30&&last.y>=b.y+b.h*.84&&last.y<H-2&&rows.some(q=>q.y>last.y&&q.ratio<.018)&&(near||b.y+b.h>H-b.h*.15))addLogo('Wordmark has an abrupt lower cutoff across '+Math.round(last.ratio*100)+'% of its width, consistent with clipped lettering.',b);
+   if(last&&last.ratio>.30&&last.y>=b.y+b.h*.84&&last.y<H-2&&rows.some(q=>q.y>last.y&&q.ratio<.018)&&(near||b.y+b.h>H-b.h*.15)&&b.y+b.h>H-b.h*.15){const old=r.find(q=>q.id==='logo');if(old?.status!=='fail')set(r,'logo','review','Wordmark has a possible abrupt lower cutoff near the artwork edge; inspect the complete lockup.','Verify cropping against the official logo.','Raster baseline alone is insufficient to confirm clipping',[b]);}
   }
   if(shadow){effects.push('Secondary '+shadow.color+' shadow/glow color overlaps the neutral wordmark strokes ('+Math.round(shadow.share*100)+'% of the OCR region).');effectBoxes.push(b)}
   // Measure the separate glyph and W geometry, regardless of whether they
@@ -442,7 +461,8 @@ function design(r){
     if(insets.length<4)continue;
     const cornerInset=insets.reduce((s,v)=>s+v,0)/insets.length,pill=cornerInset>.13;
     let fgBins=new Map();for(let c of inkColors){let k=c.map(n=>Math.round(n/16)).join(','),v=fgBins.get(k)||{c,n:0};v.n++;fgBins.set(k,v)}
-    let fg=[...fgBins.values()].sort((a,b)=>b.n-a.n)[0],contrastRatio=fg&&fg.n/inkColors.length>.25?contrast(hex(fg.c),token):null;
+    let native={x:(l+bw*.12)/scale,y:(t+bh*.17)/scale,w:bw*.76/scale,h:bh*.66/scale};
+    let endpoint=solidEndpoint(native,ref),contrastRatio=endpoint?contrast(hex(endpoint.color),token):null;
     out.push({box:{x:l/scale,y:t/scale,w:bw/scale,h:bh/scale},pill,cornerInset,color:name,contrastRatio,runs,labelFraction:(cols.lastIndexOf(true)-cols.indexOf(true)+1)/bw});
    }
   }return out.sort((a,b)=>b.box.y-a.box.y).slice(0,5)
@@ -458,7 +478,10 @@ function design(r){
   const q=detectedButtons[0],prior=r.find(z=>z.id==='cta'),body=textLines.filter(t=>t.box.y+t.box.h<q.box.y&&t.box.y>q.box.y-H*.6&&Math.abs(t.box.x-q.box.x)<W*.09&&t.label.length>9),xs=body.map(t=>t.box.x).sort((a,b)=>a-b),align=xs[Math.floor(xs.length/2)],offset=Number.isFinite(align)&&Math.abs(align-q.box.x)>W*.02;
   let notes=[];
   if(pills.length)notes.push(pills.length+' pill-shaped button candidate(s): strongly rounded ends differ from the slightly rounded rectangles in published campaign examples.');
-  if(low.length)notes.push(low.length+' button(s) show possible low label contrast.');
+  if(low.length)notes.push(low.map(q=>'Button label contrast '+q.contrastRatio.toFixed(2)+':1 (4.5:1 accessibility threshold)').join('; ')+'.');
+  const confirmedLow=low.filter(q=>q.labelFraction>=.48&&q.contrastRatio<4.45);
+  if(confirmedLow.length){const oldContrast=r.find(z=>z.id==='contrast'),e=confirmedLow.map(q=>'CTA '+q.contrastRatio.toFixed(2)+':1').join('; ');set(r,'contrast','fail',e+' — below 4.5:1 accessibility threshold.'+(oldContrast?.status==='fail'?' '+oldContrast.evidence:''),'Increase CTA foreground/background contrast.','Accessibility check · native pixel foreground endpoint and flat button fill; not a Webflow rule',confirmedLow.map(q=>q.box))}
+
   const oversized=detectedButtons.filter(x=>x.labelFraction<.42);if(oversized.length)notes.push(oversized.length+' CTA label(s) occupy less than 42% of button width; check excessive horizontal padding.');
   if(offset)notes.push('CTA is offset from the nearby text column.');
   if(prior?.evidence?.includes('occupies only'))notes.push(prior.evidence);
@@ -482,9 +505,9 @@ function design(r){
  // lines remain one block; the nearest line to each other component counts.
  for(let mark of pageLogos){
   let b=mark.box,below=headline.filter(t=>t.box.y>=b.y&&near(b,t.box)).sort((a,z)=>a.box.y-z.box.y)[0];
-  if(below)record('logo to headline',b,below.box,gap(b,below.box),Math.max(mark.h*.85,below.box.h*.65));
+  if(below)record('logo to headline',b,below.box,gap(b,below.box),Math.max(mark.h,below.box.h*.42));
   let above=headline.filter(t=>t.box.y<b.y&&near(b,t.box)).sort((a,z)=>z.box.y+z.box.h-a.box.y-a.box.h)[0];
-  if(above)record('headline to logo',above.box,b,gap(above.box,b),Math.max(mark.h*.85,above.box.h*.65));
+  if(above)record('headline to logo',above.box,b,gap(above.box,b),Math.max(mark.h,above.box.h*.42));
  }
  for(let b of buttonBoxes){
   const above=headline.filter(t=>t.box.y<b.y&&near(b,t.box)).sort((a,z)=>z.box.y+z.box.h-a.box.y-a.box.h)[0];
