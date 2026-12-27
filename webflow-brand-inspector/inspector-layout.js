@@ -49,7 +49,7 @@ function leading(r,items){
  else put(r,'leading','review','No comparable multiline text runs with identifiable baselines.','Check leading in the original design.','Insufficient PDF text geometry');
 }
 function margins(r,items){
- let pct=Number($('safeMargin')?.value||8)/100,limit=Math.min(canvas.width,canvas.height)*pct,good=items.filter(t=>t.box&&t.label?.trim()),bad=good.map(t=>({t,gap:Math.min(t.box.x,t.box.y,canvas.width-t.box.x-t.box.w,canvas.height-t.box.y-t.box.h)})).filter(t=>t.gap<limit-3).sort((a,b)=>a.gap-b.gap);
+ let pct=textSafeFraction(canvas.width,canvas.height),limit=Math.min(canvas.width,canvas.height)*pct,good=items.filter(t=>t.box&&t.label?.trim()),bad=good.map(t=>({t,gap:Math.min(t.box.x,t.box.y,canvas.width-t.box.x-t.box.w,canvas.height-t.box.y-t.box.h)})).filter(t=>t.gap<limit-3).sort((a,b)=>a.gap-b.gap);
  if(bad.length){let min=bad[0],clip=bad.filter(t=>t.gap<0);put(r,'margin','fail',bad.length+' text run(s) enter '+Math.round(pct*100)+'% text-safe margin; '+(clip.length?clip.length+' may be clipped by the page. ':'')+'Nearest: “'+short(min.t)+'” ('+((min.gap/Math.min(canvas.width,canvas.height))*100).toFixed(1)+'%).','Move text inside the inset on all four sides. Background graphics may bleed freely.','Inspector text-safe policy; PDF text bounds, not a published Webflow universal margin',bad.map(x=>x.t.box).slice(0,18))}
  else if(good.length)put(r,'margin','pass','All '+good.length+' extracted text runs inside the '+Math.round(pct*100)+'% safe area.','Maintain text padding; allow background artwork to bleed.','Inspector text-safe policy; extracted text only');
  else put(r,'margin','review','No text bounds available.','Visually confirm margins and cropping.','Insufficient source text');
@@ -226,7 +226,7 @@ function design(r){
  if(off.length){set(r,'relevance','review','Independent off-palette vector graphic(s): '+off.map(x=>x.color).join(', ')+'. Check whether these are authorized secondary brand marks or unrelated imagery.','Remove unrelated marks or document a legitimate partner identity.','PDF vector object bounds and source color; semantic purpose requires review',off.map(p=>p.b))}
  else set(r,'relevance','review','Review whether imagery and secondary symbols communicate the headline or product story.','Flag unrelated imagery, unauthorized marks and competing identities; judge intentional metaphors in context.','Creative judgment; no live semantic vision model');
  // Heading/body spacing where source text is available; a separate review for missing text.
- let safe=Number($('safeMargin')?.value||8)/100*Math.min(W,H);
+ let safe=textSafeFraction(W,H)*Math.min(W,H);
  if(!ocr.length&&(!pdf||items.length<3))set(r,'edgeInk','review','OCR did not recover reliable text geometry.','Inspect all text-safe margins and clipped lettering manually.','OCR unavailable or insufficient evidence');
  // Protect the official logo from prose OCR. The W frequently reads as WY/WW.
  const logos=asset.logoFindings||[],vectorLogos=asset.vectorLogoMatches||[];
@@ -384,7 +384,7 @@ function design(r){
  const marginHits=textLines.filter(t=>Math.min(t.box.x,t.box.y,W-t.box.x-t.box.w,H-t.box.y-t.box.h)<safe-4);
  if(marginHits.length){
   const clip=marginHits.filter(t=>Math.min(t.box.x,t.box.y,W-t.box.x-t.box.w,H-t.box.y-t.box.h)<3);
-  set(r,'margin','fail',marginHits.length+' OCR text line(s) enter the safe inset'+(clip.length?'; '+clip.length+' reach the page boundary and may be clipped':'')+'. Example: “'+marginHits[0].label.slice(0,75)+'”.','Move text inside the inset on all sides. Only background art may bleed.','Raster OCR text geometry (not source fonts)',marginHits.map(t=>t.box).slice(0,12))
+  set(r,'margin','fail',marginHits.length+' OCR text line(s) enter the '+Math.round(safe/Math.min(W,H)*100)+'% safe inset'+(clip.length?'; '+clip.length+' reach the page boundary and may be clipped':'')+'. Example: “'+marginHits[0].label.slice(0,75)+'”.','Move text inside the inset on all sides. Only background art may bleed.','Inspector text-safe policy; raster OCR text geometry (not source fonts)',marginHits.map(t=>t.box).slice(0,12))
  }
  let hierarchy=[],largest=Math.max(0,...items.map(t=>t.size||0));
  for(let a of items.filter(t=>t.box&&t.size>=largest*.7))for(let b of items.filter(t=>t.box&&t.size<a.size*.7)){
@@ -502,5 +502,5 @@ const loadBefore=typeof loadFile==='function'?loadFile:null;
 if(loadBefore)loadFile=async file=>{await loadBefore(file);let current=asset;if(!current||current.pdf||current.kind==='demo')return;stageMessage('Reading flattened text…');let copy=document.createElement('canvas');copy.width=canvas.width;copy.height=canvas.height;copy.getContext('2d').drawImage(canvas,0,0);const ocr=await globalThis.biOCR(copy);if(asset===current){asset.ocr=ocr;renderAll();stageMessage('')}};
 
 getScore=()=>{const s=scoreBefore();return {...s,score:s.coverage<50?null:s.score}};
-if(renderBefore)renderAll=()=>{renderBefore();let s=getScore();if(s.coverage<50){$('verdict').textContent='Insufficient evidence';$('summary').textContent=s.fail?s.fail+' confirmed issue(s); more evidence needed for a reliable score.':'Not enough measured evidence for a score. Complete the unresolved checks.';}};
+if(renderBefore)renderAll=()=>{renderBefore();let s=getScore();if(s.coverage<50&&!s.fail){$('verdict').textContent='Insufficient evidence';$('summary').textContent=s.fail?s.fail+' confirmed issue(s); more evidence needed for a reliable score.':'Not enough measured evidence for a score. Complete the unresolved checks.';}};
 })();
