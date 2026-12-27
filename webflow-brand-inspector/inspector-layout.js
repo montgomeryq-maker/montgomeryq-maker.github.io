@@ -3,7 +3,7 @@
 'use strict';
 const previous=analyze;
 const extraWeights={accent:10,palette:10,neutral:5,text:5,contrast:15,logo:10,clear:10,gradients:5,font:10,margin:10,leading:5,effects:3,placement:2};
-Object.assign(ruleNames,{margin:'Text-safe margins & clipping',leading:'Typographic line spacing',effects:'Text effects & shadows',placement:'Logo placement & alignment'});
+Object.assign(ruleNames,{margin:'Text-safe margins & clipping',leading:'Typographic line spacing',effects:'Text drop shadows',placement:'Logo placement & alignment'});
 const refPaths=[...LOGO_SVG.blueBlack.matchAll(/<path\b[^>]*\bd="([^"]+)"/g)].map(m=>m[1]);
 const mask=(paths,w,h)=>{let a=document.createElement('canvas');a.width=64;a.height=40;let c=a.getContext('2d');c.scale(64/w,40/h);c.fillStyle='#fff';for(let p of paths)c.fill(new Path2D(p),'evenodd');return c.getImageData(0,0,64,40).data};
 let reference;
@@ -67,16 +67,22 @@ function sampleContrast(r,items){
  }
  if(fail.length){let x=fail.sort((a,b)=>b.low-a.low)[0];put(r,'contrast','fail',fail.length+' text run(s) have low local contrast; “'+short(x.t)+'” has '+Math.round(x.low*100)+'% of sampled neighboring points below '+x.target+':1 (10th percentile '+x.p10.toFixed(2)+':1).'+(mixed.length?' '+mixed.length+' additional runs show uneven background contrast; check readability, even where sampled contrast passes.':''),'Place copy over a consistent dark/light surface; avoid relying on drop shadows.','Estimated local glyph-neighborhood samples; not a full WCAG audit',[...fail,...mixed].map(x=>x.t.box).slice(0,12))}
  else if(mixed.length)put(r,'contrast','review',mixed.length+' text run(s) over varying luminance; readability may suffer even when most measured samples pass.','Inspect bright bands, texture and busy graphics behind text.','Local glyph-neighborhood contrast estimates',mixed.map(x=>x.t.box).slice(0,12));
- if(shadow.length)put(r,'effects','review','Asymmetric dark halo near '+shadow.length+' text run(s), consistent with possible drop shadow.','Inspect text effects in the design layers; remove shadows that compromise clarity.','Pixel halo candidate, not a verified authored effect',shadow.map(t=>t.box).slice(0,12));
+ if(shadow.length)put(r,'effects','review','Asymmetric dark halo near '+shadow.length+' text run(s), consistent with possible drop shadow.','Review any decorative shadow on text and remove it where appropriate. Shading on graphics is allowed.','Pixel halo candidate, not a verified authored effect',shadow.map(t=>t.box).slice(0,12));
  else {
   let v=asset.pdf.viewport,boxes=items.filter(t=>t.box).map(t=>t.box),l=Math.min(...boxes.map(b=>b.x)),top=Math.min(...boxes.map(b=>b.y)),right=Math.max(...boxes.map(b=>b.x+b.w)),bottom=Math.max(...boxes.map(b=>b.y+b.h)),matches=[];
   for(let p of asset.pdf.imageOps||[]){let b=pathBox({matrix:p.matrix,bounds:[0,0,1,1]},v),near=Math.min(canvas.width,canvas.height)*.065,coverage=(Math.max(0,Math.min(right,b.x+b.w)-Math.max(l,b.x))*Math.max(0,Math.min(bottom,b.y+b.h)-Math.max(top,b.y)))/Math.max(1,b.w*b.h);
    if(coverage>.8&&Math.abs(b.x-l)<near&&Math.abs(b.x+b.w-right)<near&&Math.abs(b.y-top)<near&&Math.abs(b.y+b.h-bottom)<near&&b.w*b.h<canvas.width*canvas.height*.85)matches.push(b)}
-  if(matches.length)put(r,'effects','review','A separate raster effect aligns closely with the text block, consistent with a flattened shadow or glow.','Inspect the marked text layer effects and remove drop shadows where unnecessary.','PDF image placement + text geometry; likely effect, not exact authoring metadata',matches);
-  else put(r,'effects','review','Text shadow/effect metadata is not retained reliably in exported PDF.','Inspect for drop shadows, outlines or other unnecessary text effects.','Human creative review');}
+  if(matches.length)put(r,'effects','review','A separate raster effect aligns closely with the text block, consistent with a flattened shadow or glow.','Review the text layers and remove decorative text shadows; shading on graphics is allowed.','PDF image placement + text geometry; likely effect, not exact authoring metadata',matches);
+  else put(r,'effects','review','Text shadow/effect metadata is not retained reliably in exported PDF.','Review decorative text shadows only; lighting and shading on graphics are allowed.','Human creative review');}
 }
 function audit(r){
- if(!asset?.pdf)return r;let strict=$('assetContext')?.value==='owned',items=asset.pdf.items||[];
+ if(!asset?.pdf){
+  if(asset&&asset.kind!=='demo'){
+   const found=asset.svg?.textShadowLabels||[];
+   r.push({id:'effects',name:ruleNames.effects,status:'review',weight:0,boxes:[],evidence:found.length?found.length+' text element(s) declare a drop-shadow effect: '+found.slice(0,4).map(x=>'“'+x+'”').join(' · ')+'.':asset.svg?'No explicit text shadow identified; complex styles and outlined text may hide effects.':'Flattened pixels do not reliably identify text-specific drop shadows.',fix:'Review text shadows only. Graphics and illustrations may use lighting and shading.',source:found.length?'SVG text filter / style declarations':'Human creative review'});
+  }
+  return r.sort((a,b)=>({fail:0,review:1,pass:2}[a.status]-{fail:0,review:1,pass:2}[b.status]))
+ }let strict=$('assetContext')?.value==='owned',items=asset.pdf.items||[];
  if(!strict)return r;
  if(items.length){fonts(r,items);margins(r,items);leading(r,items);sampleContrast(r,items)}
  if(!asset.vectorLogoMatches)try{asset.vectorLogoMatches=vectorMarks(asset.pdf)}catch(e){asset.vectorLogoMatches=[];console.warn(e)}
@@ -100,6 +106,22 @@ function audit(r){
  for(let id of Object.keys(extraWeights))if(!r.some(x=>x.id===id))r.push(make(id,'review','Insufficient source evidence.','Verify in the design source.','Human verification'));
  return r.map(x=>({...x,weight:extraWeights[x.id]??x.weight})).sort((a,b)=>({fail:0,review:1,pass:2}[a.status]-{fail:0,review:1,pass:2}[b.status]))
 }
+// Inspect the original SVG without executing its content; only effects applied to text qualify.
+const baseSvgInspect=inspectSvgSource;
+inspectSvgSource=raw=>{
+ const old=baseSvgInspect(raw),doc=new DOMParser().parseFromString(raw,'image/svg+xml'),root=doc.documentElement;
+ const shadowFilters=new Set([...root.querySelectorAll('filter')].filter(f=>f.querySelector('feDropShadow')||(f.querySelector('feOffset')&&f.querySelector('feGaussianBlur'))).map(f=>f.id).filter(Boolean));
+ const isShadow=v=>!!v&&(/drop-shadow\s*\(/i.test(v)||[...v.matchAll(/url\(\s*['"]?#([^)'"]+)/gi)].some(m=>shadowFilters.has(m[1])));
+ const isTextShadow=v=>!!v&&!/^none$|^initial$|^inherit$|^unset$/i.test(v.trim());
+ const shadowStyles=[];
+ for(let st of root.querySelectorAll('style'))for(let m of st.textContent.matchAll(/([^{}]+)\{([^{}]+)\}/g)){
+  if(isShadow(m[2])||[...m[2].matchAll(/(?:^|;)\s*text-shadow\s*:\s*([^;]+)/gi)].some(q=>isTextShadow(q[1])))try{for(let e of root.querySelectorAll(m[1].trim()))shadowStyles.push(e)}catch{}
+ }
+ old.textShadowLabels=[...root.querySelectorAll('text,tspan')].filter(t=>t.textContent.trim()&&!t.querySelector('tspan')).filter(t=>{
+  for(let e=t;e?.getAttribute;e=e.parentElement){if(shadowStyles.includes(e)||isShadow(e.getAttribute('filter')||'')||isTextShadow(e.getAttribute('text-shadow'))||isShadow(e.getAttribute('style')||'')||[...(e.getAttribute('style')||'').matchAll(/(?:^|;)\s*text-shadow\s*:\s*([^;]+)/gi)].some(m=>isTextShadow(m[1])))return true}return false
+ }).map(t=>t.textContent.trim().slice(0,50));
+ return old
+};
 analyze=()=>audit(previous());
 if($('safeMargin')&&typeof $('assetContext')?.onchange==='function')$('safeMargin').onchange=()=>$('assetContext').onchange();
 })();
