@@ -229,6 +229,36 @@ function design(r){
  let safe=Number($('safeMargin')?.value||8)/100*Math.min(W,H);
  if(!ocr.length&&(!pdf||items.length<3))set(r,'edgeInk','review','OCR did not recover reliable text geometry.','Inspect all text-safe margins and clipped lettering manually.','OCR unavailable or insufficient evidence');
  const textLines=ocr.filter(t=>t.confidence>=70&&/[a-z]{2}/i.test(t.label)&&!/^.{0,2}ebf.{0,5}$/i.test(t.label)&&!asset.qrAudit?.out?.some(q=>intersect(q.b,t.box)>area(t.box)*.5));
+ // OCR-guided solid-glyph analysis. Avoid attempting a font identity from pixels.
+ if(ocr.length){
+  const evidence=[];
+  for(let t of textLines){
+   if(t.confidence<75||!/[a-z]{3}/i.test(t.label)||t.box.h<9)continue;
+   const b=t.box,edge=Math.max(3,b.h*.045),ring=[],step=Math.max(2,Math.floor(b.h/16));
+   for(let x=b.x;x<b.x+b.w;x+=step)for(let y of [b.y-edge,b.y+b.h+edge]){let c=at(im,x,y);if(c)ring.push(c)}
+   for(let y=b.y;y<b.y+b.h;y+=step)for(let x of [b.x-edge,b.x+b.w+edge]){let c=at(im,x,y);if(c)ring.push(c)}
+   const bins=(cs,q=12)=>{let m=new Map();for(let c of cs){let k=c.map(x=>Math.round(x/q)).join(','),v=m.get(k)||{n:0,c};v.n++;m.set(k,v)}return [...m.values()].sort((a,b)=>b.n-a.n)};
+   let bg=bins(ring)[0];if(!bg||bg.n/ring.length<.87)continue;
+   let inside=[],n=0;for(let y=b.y;y<b.y+b.h;y+=step)for(let x=b.x;x<b.x+b.w;x+=step){let c=at(im,x,y);if(!c)continue;n++;if(delta(c,bg.c)>18)inside.push(c)}
+   let fg=bins(inside).filter(q=>q.n>=n*.025&&q.n>=8);if(!fg.length||inside.length/n>.68)continue;
+   // Most frequent solid text color(s), excluding minor antialiasing.
+   let solids=fg.filter(q=>q.n>=fg[0].n*.3).slice(0,4);
+   let chromatic=solids.filter(q=>Math.max(...q.c)-Math.min(...q.c)>45);
+   let largest=Math.max(...textLines.map(q=>q.box.h)),eyebrow=t.label===t.label.toUpperCase()&&t.label.length<=65&&b.h<largest*.55;
+   let badColor=chromatic.some(q=>!(eyebrow&&delta(q.c,rgb('#146EF5'))<24));
+   let ratio=contrast(hex(solids[0].c),hex(bg.c)),target=b.h<largest*.55?4.5:3;
+   evidence.push({t,badColor,ratio,target,colors:chromatic.map(q=>hex(q.c)),bg:hex(bg.c)});
+  }
+  const bad=evidence.filter(q=>q.badColor),low=evidence.filter(q=>q.ratio<q.target);
+  if(bad.length&&r.find(q=>q.id==='text')?.status!=='fail')set(r,'text','review',bad.length+' OCR text region(s) have sampled chromatic glyph colors: '+bad.slice(0,3).map(q=>'“'+q.t.label.slice(0,35)+'” '+q.colors.join('/')).join(' · ')+'.','Verify visible heading and body colors; neutral copy is the default and short blue editorial eyebrows are a documented exception.','OCR region + dominant pixel clusters; color attribution is estimated',bad.map(q=>q.t.box));
+  if(low.length&&r.find(q=>q.id==='contrast')?.status!=='fail')set(r,'contrast','review',low.length+' OCR text region(s) appear low contrast on a uniform background: '+low.slice(0,3).map(q=>'“'+q.t.label.slice(0,35)+'” '+q.ratio.toFixed(2)+':1').join(' · ')+'.','Improve foreground/background contrast; check the original artwork.','OCR text regions + sampled dominant colors; estimated',low.map(q=>q.t.box));
+ }
+ // Recognizable stand-alone wordmark with no reference-shaped lockup warrants
+ // a specific missing/modified-logo review rather than a generic unverified result.
+ if(!asset.vectorLogoMatches?.length&&!asset.logoFindings?.length){
+  let marks=ocr.filter(t=>t.confidence>=75&&/^webflow$/i.test(t.label.trim())&&t.box.y<H*.32&&t.box.h>H*.02);
+  if(marks.length)set(r,'logo','review','The Webflow wordmark is visible, but no matching W symbol/complete lockup was found. Possible omitted or modified icon.','Use the complete official lockup; verify the symbol, wordmark and their relative placement.','OCR wordmark + reference-shape search',marks.map(t=>t.box));
+ }
  const marginHits=textLines.filter(t=>Math.min(t.box.x,t.box.y,W-t.box.x-t.box.w,H-t.box.y-t.box.h)<safe-4);
  if(marginHits.length){
   const clip=marginHits.filter(t=>Math.min(t.box.x,t.box.y,W-t.box.x-t.box.w,H-t.box.y-t.box.h)<3);
