@@ -153,7 +153,7 @@ globalThis.biParseOCR=function(tsv){
 (()=>{
 'use strict';
 const before=analyze, scoreBefore=getScore, renderBefore=typeof renderAll==="function"?renderAll:null;
-const rules={hierarchy:'Heading spacing & hierarchy',edgeInk:'Text clipping & edge safety',obstruction:'Content obstruction',cta:'CTA sizing & alignment',relevance:'Imagery & secondary identity',qr:'QR destination & quiet zone'};
+const rules={hierarchy:'Heading spacing & hierarchy',edgeInk:'Text clipping & edge safety',obstruction:'Content obstruction',cta:'CTA sizing & alignment',relevance:'Imagery & secondary identity',qr:'QR destination & quiet zone',logoEffects:'Logo effects',logoProportions:'Logo mark-to-wordmark proportions'};
 Object.assign(ruleNames,rules);
 function set(r,id,status,evidence,fix,source,boxes=[]){
  const entry={id,name:ruleNames[id],status,evidence,fix,source,boxes,weight:r.find(x=>x.id===id)?.weight??0};
@@ -253,11 +253,54 @@ function design(r){
   if(bad.length&&r.find(q=>q.id==='text')?.status!=='fail')set(r,'text','fail',bad.length+' OCR text region(s) have sampled chromatic glyph colors: '+bad.slice(0,3).map(q=>'“'+q.t.label.slice(0,35)+'” '+q.colors.join('/')).join(' · ')+'.','Verify visible heading and body colors; neutral copy is the default and short blue editorial eyebrows are a documented exception.','OCR region + dominant pixel clusters; color attribution is estimated',bad.map(q=>q.t.box));
   if(low.length&&r.find(q=>q.id==='contrast')?.status!=='fail')set(r,'contrast',low.some(q=>q.ratio<q.target*.82)?'fail':'review',low.length+' OCR text region(s) appear low contrast on a uniform background: '+low.slice(0,3).map(q=>'“'+q.t.label.slice(0,35)+'” '+q.ratio.toFixed(2)+':1').join(' · ')+'.','Improve foreground/background contrast; check the original artwork.','OCR text regions + sampled dominant colors; estimated',low.map(q=>q.t.box));
  }
+ // Logo treatments are distinct from allowable shading in illustration.
+ // Compare outer-edge color profiles to a uniform remote background and detect
+ // secondary solid color associated with OCR wordmark glyphs. Avoid calling a
+ // complex photo or a normal antialias edge a logo effect.
+ function edgeSamples(b,side,f){
+  let d=Math.max(2,b.h*f),arr=[],count=44;
+  for(let j=0;j<count;j++){let u=(j+.5)/count,x,y;
+   if(side==='top'||side==='bottom'){x=b.x+b.w*u;y=side==='top'?b.y-d:b.y+b.h+d}
+   else{x=side==='left'?b.x-d:b.x+b.w+d;y=b.y+b.h*u}
+   let p=at(im,x,y);if(p)arr.push(p)
+  }return arr
+ }
+ const avgColor=cs=>cs.length?[0,1,2].map(k=>cs.reduce((s,q)=>s+q[k],0)/cs.length):null;
+ function haloEvidence(b,skipRight=false){
+  let hits=[];
+  for(let side of ['top','left','bottom','right']){
+   if(skipRight&&side==='right')continue;
+   let far=edgeSamples(b,side,.40),near=edgeSamples(b,side,.055),mid=edgeSamples(b,side,.19);
+   if(far.length<30||near.length<30||mid.length<30)continue;
+   let base=avgColor(far);if(far.filter(q=>delta(q,base)<15).length/far.length<.85)continue;
+   let n=near.map(q=>delta(q,base)),m=mid.map(q=>delta(q,base)),nMean=n.reduce((s,v)=>s+v,0)/n.length,mMean=m.reduce((s,v)=>s+v,0)/m.length;
+   if(n.filter(v=>v>23).length/n.length>.55&&nMean>30&&mMean>9&&nMean>mMean*1.42&&nMean-mMean>11)hits.push(side)
+  }return hits
+ }
+ function wordShadow(b){
+  const ring=[...edgeSamples(b,'top',.12),...edgeSamples(b,'bottom',.12),...edgeSamples(b,'left',.12),...edgeSamples(b,'right',.12)];
+  let bg=avgColor(ring);if(!bg||ring.length<100||Math.max(...bg)-Math.min(...bg)>22||ring.filter(q=>delta(q,bg)<18).length/ring.length<.88)return null;
+  let fg=0,secondary=0,adjacent=0,n=0,step=Math.max(1,Math.round(b.h/75)),offset=Math.max(3,Math.round(b.h*.045)),colors=[];
+  for(let y=b.y;y<b.y+b.h;y+=step)for(let x=b.x;x<b.x+b.w;x+=step){
+   let c=at(im,x,y);if(!c)continue;n++;
+   const neutralInk=p=>p&&Math.max(...p)-Math.min(...p)<28&&delta(p,bg)>130;
+   if(neutralInk(c)){fg++;continue}
+   if(Math.max(...c)-Math.min(...c)<35||delta(c,bg)<40)continue;
+   secondary++;colors.push(c);
+   if([[0,-offset],[-offset,0],[-offset,-offset],[0,offset],[offset,0],[offset,offset]].some(([dx,dy])=>neutralInk(at(im,x+dx,y+dy))))adjacent++;
+  }
+  if(fg/n>.12&&secondary/n>.055&&adjacent/Math.max(1,secondary)>.24){let c=avgColor(colors);return {share:secondary/n,color:hex(c)}}
+  return null
+ }
  // A verified lockup embedded in the baseline of adjacent prose is a hard fail.
  const logoCandidates=asset.logoFindings||[];
- let violations=[],logoBoxes=[];
+ let violations=[],logoBoxes=[],effects=[],effectBoxes=[],proportions=[],proportionBoxes=[];
  const addLogo=(message,b)=>{violations.push(message);if(b)logoBoxes.push(b)};
  for(let c of logoCandidates){
+  if(!c.rotated&&!c.distorted&&c.score>.94){
+   const mark={x:c.box.x,y:c.box.y,w:c.verified?c.h*1.594:c.box.w,h:c.box.h},halo=haloEvidence(mark,c.verified);
+   if(halo.length>=2){effects.push('Glowing or feathered halo around the W symbol: gradual fade beyond '+halo.join(' and ')+' edges.');effectBoxes.push(mark)}
+  }
   if(c.distorted)addLogo('Reference W has distorted proportions ('+c.ratio.toFixed(2)+':1 instead of approximately 1.59:1).',c.box);
   if(c.rotated)addLogo('Reference W is rotated about '+Math.abs(c.angle)+'°.',c.box);
   if(!c.verified)continue;
@@ -269,14 +312,22 @@ function design(r){
   // Check for an unusually abrupt horizontal truncation of the recognized wordmark.
   // Sample its last visible row against the local background; a rounded official wordmark has
   // only isolated stroke tips at the extreme baseline, unlike a broad crop across glyphs.
-  const bg=at(im,b.x+b.w*.5,b.y+b.h+Math.max(3,b.h*.06));
-  if(bg){
+  const shadow=wordShadow(b),bg=at(im,b.x+b.w*.5,b.y+b.h+Math.max(3,b.h*.06));
+  if(bg&&!shadow){
    let rows=[],dx=Math.max(1,Math.round(b.w/400));
    for(let y=Math.max(0,Math.floor(b.y));y<Math.min(H,Math.ceil(b.y+b.h+b.h*.06));y++){
     let ink=0,n=0;for(let x=b.x;x<b.x+b.w;x+=dx){let c=at(im,x,y);if(!c)continue;n++;if(delta(c,bg)>90)ink++}rows.push({y,ratio:ink/Math.max(1,n)});
    }
    const last=rows.filter(q=>q.ratio>.018).at(-1);
    if(last&&last.ratio>.30&&last.y>=b.y+b.h*.84&&last.y<H-2&&rows.some(q=>q.y>last.y&&q.ratio<.018))addLogo('Wordmark has an abrupt lower cutoff across '+Math.round(last.ratio*100)+'% of its width, consistent with clipped lettering.',b);
+  }
+  if(shadow){effects.push('Secondary '+shadow.color+' shadow/glow color overlaps the neutral wordmark strokes ('+Math.round(shadow.share*100)+'% of the OCR region).');effectBoxes.push(b)}
+  // Measure the separate glyph and W geometry, regardless of whether they
+  // are aligned properly or stacked. The standard wordmark is ~80% of W height.
+  let companion=logoCandidates.find(c=>!c.distorted&&!c.rotated&&c.score>.94&&((c.box.x<b.x&&Math.abs(c.box.y-b.y)<c.h*.55&&b.x-c.box.x<c.h*2.5)||(!c.verified&&c.box.y+c.box.h<=b.y+b.h*.15&&b.y-c.box.y-c.box.h<c.box.h*.8&&Math.abs(c.box.x+c.box.w/2-b.x-b.w/2)<b.w*.4)));
+  if(companion){
+   const mh=companion.h,mw=companion.verified?mh*1.594:companion.box.w,hr=b.h/mh,wr=b.w/mw;
+   if(Math.abs(hr-.8)>.085||Math.abs(wr-2.60)>.32){proportions.push('Wordmark height '+Math.round(hr*100)+'% of W height (reference approximately 80%); wordmark width '+wr.toFixed(2)+'× W width (reference approximately 2.6×).');proportionBoxes.push(union([companion.box,b]))}
   }
   if(near||asset.vectorLogoMatches?.length)continue;
   let stacked=logoCandidates.find(c=>!c.verified&&c.box.y+c.box.h<=b.y+b.h*.15&&b.y-c.box.y-c.box.h<c.box.h*.8&&Math.abs(c.box.x+c.box.w/2-b.x-b.w/2)<b.w*.4);
@@ -290,6 +341,8 @@ function design(r){
   if(uniform||left<0&&b.x<W*.10)addLogo('Recognizable standalone wordmark lacks the required W symbol'+(left<0?'; the complete lockup cannot fit at this position and is missing or cropped.':'.'),b);
   else if(!logoCandidates.length)set(r,'logo','review','Recognizable wordmark, but the full W symbol/lockup could not be verified.','Inspect the original logo source for cropping, distortion or a missing icon.','OCR wordmark and reference shape search',[b]);
  }
+ if(effects.length)set(r,'logoEffects','fail',effects.join(' '),'Remove glows, drop shadows and other decorative treatments from the logo. Keep the official flat asset unchanged; illustration shading is allowed.','Localized logo-edge fade and secondary glyph-adjacent colors',effectBoxes);
+ if(proportions.length)set(r,'logoProportions','fail',proportions.join(' '),'Use the complete official lockup; do not independently resize the mark or wordmark.','Reference W bounds and recognized wordmark geometry',proportionBoxes);
  if(violations.length){const old=r.find(q=>q.id==='logo');if(old?.status==='fail'&&!violations.includes(old.evidence)){violations.unshift(old.evidence);logoBoxes.push(...(old.boxes||[]))}set(r,'logo','fail',violations.join(' '),'In brand-owned assets use the complete unmodified horizontal logo, never crop, stretch, rotate, stack or insert it into a sentence.','High-confidence reference shape and OCR layout geometry',logoBoxes)}
  // Distinct intentional flat graphic colors, including the logo, count toward one accent.
  // Avoid elevating photographic pixel-family matches by themselves.
