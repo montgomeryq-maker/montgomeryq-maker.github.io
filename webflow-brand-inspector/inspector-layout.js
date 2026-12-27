@@ -90,7 +90,7 @@ function audit(r){
  const all=vector.length?vector:pixel.map(p=>({box:p.box,mark:{h:p.h},word:p.verified?{}:null,score:p.score}));
  if(all.length){
   let worst=all.map(x=>({...x,g:Math.max(0,Math.min(x.box.x,x.box.y,canvas.width-x.box.x-x.box.w,canvas.height-x.box.y-x.box.h))})).sort((a,b)=>a.g/a.mark.h-b.g/b.mark.h)[0],ratio=worst.g/worst.mark.h;
-  if(ratio<.99&&!manualLogo)put(r,'clear','fail','Nearest logo/mark edge: '+ratio.toFixed(2)+'× W-height; ideal 1.00×.','Increase clearance to one W-height on all sides, including adjacent objects.','Published Webflow ideal + '+(vector.length?'PDF vector geometry':'reference shape estimate'),[worst.box]);
+  if(ratio<(vector.length?.99:.90)&&!manualLogo)put(r,'clear','fail','Nearest logo/mark edge: '+ratio.toFixed(2)+'× W-height; ideal 1.00×.','Increase clearance to one W-height on all sides, including adjacent objects.','Published Webflow ideal + '+(vector.length?'PDF vector geometry':'reference shape estimate'),[worst.box]);
   else if(vector.length&&!manualLogo)put(r,'clear','review','Measured edge clearance '+ratio.toFixed(2)+'× W-height; inspect all interior spacing.','Maintain one W-height of clearance from nearby content.','PDF vector paths + page geometry',[worst.box]);
   let wrong=vector.filter(v=>v.word&&Math.abs(v.ratio-.80)>.075);if(wrong.length){let q=wrong[0];put(r,'logo','fail','Wordmark height '+(q.ratio*100).toFixed(0)+'% of W height; reference lockup ≈80%. Mark and wordmark have been scaled disproportionately.','Replace the complete lockup with the official asset; never resize the mark independently.','PDF vector path shape + normalized lockup proportions',wrong.map(q=>q.box))}
   else if(vector.some(v=>v.word)&&!pixel.some(p=>p.verified))put(r,'logo','review','Vector W and wordmark found at reference proportions; contrast and background still require review.','Verify the official color variant and legibility on the actual backdrop.','PDF vector geometry',[worst.box]);
@@ -153,7 +153,7 @@ globalThis.biParseOCR=function(tsv){
 (()=>{
 'use strict';
 const before=analyze, scoreBefore=getScore, renderBefore=typeof renderAll==="function"?renderAll:null;
-const rules={hierarchy:'Heading spacing & hierarchy',edgeInk:'Text clipping & edge safety',obstruction:'Content obstruction',cta:'CTA sizing & alignment',relevance:'Imagery & secondary identity',qr:'QR destination & quiet zone',logoEffects:'Logo effects',logoProportions:'Logo mark-to-wordmark proportions'};
+const rules={hierarchy:'Heading spacing & hierarchy',edgeInk:'Text clipping & edge safety',obstruction:'Content obstruction',cta:'CTA sizing & alignment',relevance:'Imagery & secondary identity',qr:'QR destination & quiet zone',logoEffects:'Logo effects',logoProportions:'Logo mark-to-wordmark proportions',case:'Sentence case',crowding:'Spacing & crowding'};
 Object.assign(ruleNames,rules);
 function set(r,id,status,evidence,fix,source,boxes=[]){
  const entry={id,name:ruleNames[id],status,evidence,fix,source,boxes,weight:r.find(x=>x.id===id)?.weight??0};
@@ -228,7 +228,14 @@ function design(r){
  // Heading/body spacing where source text is available; a separate review for missing text.
  let safe=Number($('safeMargin')?.value||8)/100*Math.min(W,H);
  if(!ocr.length&&(!pdf||items.length<3))set(r,'edgeInk','review','OCR did not recover reliable text geometry.','Inspect all text-safe margins and clipped lettering manually.','OCR unavailable or insufficient evidence');
- const textLines=ocr.filter(t=>t.confidence>=70&&/[a-z]{2}/i.test(t.label)&&!/^.{0,2}ebf.{0,5}$/i.test(t.label)&&!asset.qrAudit?.out?.some(q=>intersect(q.b,t.box)>area(t.box)*.5));
+ // Protect the official logo from prose OCR. The W frequently reads as WY/WW.
+ const logos=asset.logoFindings||[],vectorLogos=asset.vectorLogoMatches||[];
+ const logoWord=t=>/(?:w|n|\\n)?ebf[lti]o?w|webflow/i.test(t.label||'');
+ const pageLogos=[...vectorLogos.map(q=>({box:q.box,h:q.mark.h})),...logos.filter(q=>!q.rotated&&!q.distorted).map(q=>({box:q.verified?q.box:{...q.box,w:q.h*5.97},h:q.h}))];
+ const standaloneWords=ocr.filter(t=>t.confidence>=75&&/^webflow$/i.test(t.label.trim())&&t.box.y<H*.4);
+ for(let t of standaloneWords)if(!pageLogos.some(q=>intersect(q.box,t.box)>area(t.box)*.6))pageLogos.push({box:t.box,h:t.box.h,standalone:true});
+ const isLogoText=t=>pageLogos.some(q=>{let b=q.box,ov=intersect(b,t.box)/Math.max(1,area(t.box));return ov>.76&& (logoWord(t)||ov>.93)&&t.box.h<=b.h*1.5;});
+ const textLines=ocr.filter(t=>t.confidence>=70&&/[a-z]{2}/i.test(t.label)&&!isLogoText(t)&&!/^.{0,2}ebf.{0,5}$/i.test(t.label)&&!asset.qrAudit?.out?.some(q=>intersect(q.b,t.box)>area(t.box)*.5));
  // OCR-guided solid-glyph analysis. Avoid attempting a font identity from pixels.
  if(ocr.length){
   const evidence=[];
@@ -302,9 +309,20 @@ function design(r){
    if(halo.length>=2){effects.push('Glowing or feathered halo around the W symbol: gradual fade beyond '+halo.join(' and ')+' edges.');effectBoxes.push(mark)}
   }
   if(c.distorted)addLogo('Reference W has distorted proportions ('+c.ratio.toFixed(2)+':1 instead of approximately 1.59:1).',c.box);
-  if(c.rotated)addLogo('Reference W is rotated about '+Math.abs(c.angle)+'°.',c.box);
+  if(c.rotated){
+   addLogo('Reference W is rotated about '+Math.abs(c.angle)+'°.',c.box);
+   // Rotation can be found from the saturated core even when a pale blur
+   // has extended the colored component beyond the logo. Check directional
+   // fade well outside its core; ordinary antialiasing cannot reach this far.
+   if(c.kind==='blue'&&c.score>.92){
+    let near=edgeSamples(c.box,'bottom',.10),mid=edgeSamples(c.box,'bottom',.24),far=edgeSamples(c.box,'bottom',.65);
+    const tint=q=>q[2]-q[0]>15&&q[2]>180&&q[0]>70,share=a=>a.filter(tint).length/Math.max(1,a.length);
+    const strength=a=>a.reduce((n,q)=>n+Math.max(0,q[2]-q[0]),0)/Math.max(1,a.length);
+    if(near.length>=30&&mid.length>=30&&far.length>=30&&far.filter(q=>Math.min(...q)>235).length/far.length>.88&&share(near)>.55&&share(mid)>.35&&share(far)<.12&&strength(near)>strength(mid)*1.35&&strength(mid)>strength(far)+10){effects.push('Diffuse blue shadow extends below the rotated W core and fades into the light background.');effectBoxes.push({...c.box,h:c.box.h*1.55})}
+   }
+  }
   if(!c.verified)continue;
-  let b=c.box,inline=ocr.filter(t=>t.confidence>=70&&/[a-z]{2}/i.test(t.label)&&!/^webflow$/i.test(t.label.trim())&&t.box.h>b.h*.45&&t.box.h<b.h*1.65&&Math.min(b.y+b.h,t.box.y+t.box.h)-Math.max(b.y,t.box.y)>Math.min(b.h,t.box.h)*.5&&t.box.x<b.x&&t.box.x+t.box.w>=b.x-b.h*.9);
+  let b=c.box,inline=ocr.filter(t=>t.confidence>=70&&/[a-z]{2}/i.test(t.label)&&!/^webflow$/i.test(t.label.trim())&&t.box.h>b.h*.45&&t.box.h<b.h*1.65&&Math.min(b.y+b.h,t.box.y+t.box.h)-Math.max(b.y,t.box.y)>Math.min(b.h,t.box.h)*.5&&(t.box.x<b.x-b.h*.42&&t.box.x+t.box.w>=b.x-b.h*.9||t.box.x+t.box.w>b.x+b.w+b.h*.42&&t.box.x<=b.x+b.w+b.h*.9)&&!isLogoText(t));
   if(inline.length)addLogo('Logo is used inline in a copy sentence (“'+inline[0].label.slice(0,55)+'”).',union([b,inline[0].box]));
  }
  for(let t of ocr.filter(t=>t.confidence>=75&&/^webflow$/i.test(t.label.trim())&&t.box.y<H*.40&&t.box.h>H*.02)){
@@ -319,7 +337,7 @@ function design(r){
     let ink=0,n=0;for(let x=b.x;x<b.x+b.w;x+=dx){let c=at(im,x,y);if(!c)continue;n++;if(delta(c,bg)>90)ink++}rows.push({y,ratio:ink/Math.max(1,n)});
    }
    const last=rows.filter(q=>q.ratio>.018).at(-1);
-   if(last&&last.ratio>.30&&last.y>=b.y+b.h*.84&&last.y<H-2&&rows.some(q=>q.y>last.y&&q.ratio<.018))addLogo('Wordmark has an abrupt lower cutoff across '+Math.round(last.ratio*100)+'% of its width, consistent with clipped lettering.',b);
+   if(last&&last.ratio>.30&&last.y>=b.y+b.h*.84&&last.y<H-2&&rows.some(q=>q.y>last.y&&q.ratio<.018)&&(near||b.y+b.h>H-b.h*.15))addLogo('Wordmark has an abrupt lower cutoff across '+Math.round(last.ratio*100)+'% of its width, consistent with clipped lettering.',b);
   }
   if(shadow){effects.push('Secondary '+shadow.color+' shadow/glow color overlaps the neutral wordmark strokes ('+Math.round(shadow.share*100)+'% of the OCR region).');effectBoxes.push(b)}
   // Measure the separate glyph and W geometry, regardless of whether they
@@ -338,6 +356,7 @@ function design(r){
   for(let y=b.y-b.h*.08;y<b.y+b.h*1.08;y+=Math.max(2,b.h/10))for(let x=Math.max(0,left);x<b.x-expectedGap;x+=Math.max(2,b.h/10)){let c=at(im,x,y);if(c)colors.push(c)}
   let common=new Map();for(let c of colors){let key=c.map(x=>Math.round(x/12)).join(','),q=common.get(key)||0;common.set(key,q+1)}
   let uniform=colors.length&&Math.max(...common.values())/colors.length>.92;
+  if(Math.min(b.x,b.y,W-b.x-b.w,H-b.y-b.h)<b.h*.8)set(r,'clear','fail','The recognized wordmark is very close to the artwork edge; there is insufficient room for the full lockup and its clearspace.','Move the complete lockup inward and preserve about one W-height of room.','OCR wordmark bounds; estimated clearance',[b]);
   if(uniform||left<0&&b.x<W*.10)addLogo('Recognizable standalone wordmark lacks the required W symbol'+(left<0?'; the complete lockup cannot fit at this position and is missing or cropped.':'.'),b);
   else if(!logoCandidates.length)set(r,'logo','review','Recognizable wordmark, but the full W symbol/lockup could not be verified.','Inspect the original logo source for cropping, distortion or a missing icon.','OCR wordmark and reference shape search',[b]);
  }
@@ -359,8 +378,9 @@ function design(r){
  // strips away from text. A continuous transition across all four edges is
  // stronger evidence than color variation in photos or textured illustrations.
  const edgeLines=[...([.025,.975].map(f=>Array.from({length:31},(_,i)=>at(im,W*f,H*(.025+.95*i/30))))),...([.025,.975].map(f=>Array.from({length:31},(_,i)=>at(im,W*(.025+.95*i/30),H*f))))];
- const smooth=edgeLines.filter(line=>line.every(c=>c&&Math.max(...c)-Math.min(...c)>65)&&delta(line[0],line.at(-1))>55&&line.slice(1).every((c,i)=>delta(c,line[i])<24));
- if(smooth.length>=3&&r.find(x=>x.id==='gradients')?.status!=='fail')set(r,'gradients','fail','Continuous chromatic transitions across '+smooth.length+' outer edges indicate a full-bleed gradient fill.','Replace the gradient graphic background with an approved flat single-color fill; photographic lighting is not penalized.','Continuous pixel-color transitions on unobstructed outer strips',[{x:0,y:0,w:W,h:H}]);
+ const isSmooth=line=>line.every(c=>c&&Math.max(...c)-Math.min(...c)>65)&&delta(line[0],line.at(-1))>55&&line.slice(1).every((c,i)=>delta(c,line[i])<24);
+ const smooth=edgeLines.filter(isSmooth),parallel=[[edgeLines[0],edgeLines[1]],[edgeLines[2],edgeLines[3]]].some(([a,b])=>isSmooth(a)&&isSmooth(b)&&a.filter((c,i)=>delta(c,b[i])<23).length/a.length>.85);
+ if((smooth.length>=3||parallel)&&r.find(x=>x.id==='gradients')?.status!=='fail')set(r,'gradients','fail','Continuous chromatic transitions across matching outer edges indicate a full-bleed gradient fill.','Replace the gradient graphic background with an approved flat single-color fill; photographic lighting is not penalized.','Continuous pixel-color transitions on unobstructed outer strips',[{x:0,y:0,w:W,h:H}]);
  const marginHits=textLines.filter(t=>Math.min(t.box.x,t.box.y,W-t.box.x-t.box.w,H-t.box.y-t.box.h)<safe-4);
  if(marginHits.length){
   const clip=marginHits.filter(t=>Math.min(t.box.x,t.box.y,W-t.box.x-t.box.w,H-t.box.y-t.box.h)<3);
@@ -406,7 +426,7 @@ function design(r){
    for(let i=0;i<size;i++){if(!m[i]||seen[i])continue;let l=w,r=0,t=h,b=0,head=0,tail=1;q[0]=i;seen[i]=1;
     while(head<tail){let j=q[head++],x=j%w,y=Math.floor(j/w);l=Math.min(l,x);r=Math.max(r,x);t=Math.min(t,y);b=Math.max(b,y);for(let k of [x>0?j-1:-1,x<w-1?j+1:-1,y>0?j-w:-1,y<h-1?j+w:-1])if(k>=0&&m[k]&&!seen[k]){seen[k]=1;q[tail++]=k}}
     const bw=r-l+1,bh=b-t+1,ratio=bw/bh;
-    if(bw<w*.115||bw>w*.70||bh<h*.035||bh>h*.17||ratio<1.8||ratio>10||t<h*.28||tail/bw/bh<.54||tail/bw/bh>.98)continue;
+    if(bw<w*.115||bw>w*.70||bh<h*.035||bh>h*.30||ratio<1.8||ratio>10||t<h*.19||tail/bw/bh<.54||tail/bw/bh>.98)continue;
     // Require one central text-like strip: multiple alternating strokes,
     // and no large non-fill holes or image texture near the candidate boundary.
     let cols=[],ink=0,centerN=0,inkRows=[],inkColors=[];
@@ -445,6 +465,36 @@ function design(r){
   if(!notes.length)notes.push(detectedButtons.length+' filled button candidate(s); corner geometry is consistent with modest rounding. Verify copy, accessibility, and alignment.');
   set(r,'cta','review',notes.join(' '),'Prefer subtly rounded rectangular buttons based on observed Webflow marketing assets. Confirm appropriate labels, padding, placement and contrast; pill shapes are review-only, not a published violation.','Raster component bounds, edge curvature and central contrast; reference-based guidance', (pills.length?pills:detectedButtons).map(x=>x.box));
  }
+ // Detect distinct content blocks with source or OCR geometry. Separate
+ // brand-rule sentence case from the unscored visual design-quality review.
+ const buttonBoxes=detectedButtons.map(q=>q.box);
+ for(let p of ctas)if(items.some(t=>t.box&&intersect(p.b,t.box)>area(t.box)*.80&&t.label.length<=65))buttonBoxes.push(p.b);
+ const isButtonText=t=>buttonBoxes.some(b=>intersect(b,t.box)>area(t.box)*.70);
+ const sourceLines=items.filter(t=>t.box&&t.label?.trim()&&/[a-z]{2}/i.test(t.label)&&!isLogoText(t));
+ const copy=(sourceLines.length>=2?sourceLines:textLines).filter(t=>!isButtonText(t)&&!/^webflow$/i.test(t.label.trim()));
+ const big=Math.max(0,...copy.map(t=>t.box.h));const headline=copy.filter(t=>t.box.h>=big*.58);
+ const uppercase=headline.filter(t=>{const words=t.label.match(/[A-Za-z]+/g)||[];return words.join('').length>=8&&words.every(w=>w===w.toUpperCase())&&words.some(w=>w.length>=5)});
+ if(uppercase.length)set(r,'case','fail','All-uppercase headline detected: '+uppercase.slice(0,3).map(t=>'“'+t.label+'”').join(' · ')+'. Webflow marketing headlines use sentence case.','Rewrite the headline in sentence case; retain proper nouns and legitimate acronyms. Short editorial labels are not headline copy.','Published Webflow headline convention + '+(sourceLines.length>=2?'PDF text':'OCR text and relative size'),uppercase.map(t=>t.box));
+ const gaps=[],horizontal=(a,b)=>Math.max(0,Math.min(a.x+a.w,b.x+b.w)-Math.max(a.x,b.x)),near=(a,b)=>horizontal(a,b)>=Math.min(a.w,b.w)*.20;
+ const gap=(a,b)=>b.y-a.y-a.h;
+ const record=(type,a,b,d,min)=>{if(d>=-Math.min(a.h,b.h)*.12&&d<min*(type.includes('CTA')?.92:1))gaps.push({type,a,b,d,min})};
+ // Compare outer edges of typographic blocks. Same-size wrapped headline
+ // lines remain one block; the nearest line to each other component counts.
+ for(let mark of pageLogos){
+  let b=mark.box,below=headline.filter(t=>t.box.y>=b.y&&near(b,t.box)).sort((a,z)=>a.box.y-z.box.y)[0];
+  if(below)record('logo to headline',b,below.box,gap(b,below.box),Math.max(mark.h*.85,below.box.h*.65));
+  let above=headline.filter(t=>t.box.y<b.y&&near(b,t.box)).sort((a,z)=>z.box.y+z.box.h-a.box.y-a.box.h)[0];
+  if(above)record('headline to logo',above.box,b,gap(above.box,b),Math.max(mark.h*.85,above.box.h*.65));
+ }
+ for(let b of buttonBoxes){
+  const above=headline.filter(t=>t.box.y<b.y&&near(b,t.box)).sort((a,z)=>z.box.y+z.box.h-a.box.y-a.box.h)[0];
+  if(above)record('headline to CTA',above.box,b,gap(above.box,b),Math.max(above.box.h*.65,b.h*.48));
+  const below=headline.filter(t=>t.box.y>b.y&&near(b,t.box)).sort((a,z)=>a.box.y-z.box.y)[0];
+  if(below)record('CTA to headline',b,below.box,gap(b,below.box),Math.max(below.box.h*.65,b.h*.48));
+ }
+ if(gaps.length)set(r,'crowding','review',gaps.map(q=>q.type+': '+Math.max(0,q.d).toFixed(0)+' px gap versus ~'+q.min.toFixed(0)+' px suggested breathing room').join('; ')+'. Adjacent elements appear crowded.','Separate the logo, headline and CTA intentionally. Preserve the logo quiet zone and enough space for each element to read as its own visual group.','General design-quality spacing heuristic, not a Webflow-published minimum; rendered artwork bounds',gaps.flatMap(q=>[q.a,q.b]).slice(0,12));
+ else if(headline.length&&(pageLogos.length||buttonBoxes.length))set(r,'crowding','pass','No crowding found between the detected headline, logo and CTA boundaries.','Retain clear visual grouping; verify any elements not detected.','General design-quality heuristic; only detected elements were measured');
+ else set(r,'crowding','review','Unable to recover enough separate element bounds to evaluate crowding.','Visually inspect spacing between logo, headline, body, and CTA.','Insufficient element geometry');
  return r.sort((a,b)=>({fail:0,review:1,pass:2}[a.status]-{fail:0,review:1,pass:2}[b.status]));
 }
 analyze=()=>design(before());

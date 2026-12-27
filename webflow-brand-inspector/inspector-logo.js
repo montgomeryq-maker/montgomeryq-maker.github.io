@@ -28,8 +28,8 @@ function rotatedMasks(){
 }
 function logoCandidates(image){
  const {data:d,width:w,height:h}=image,m=logoMask(),out=[];
- for(let kind of ['blue','dark','light']){
-  const match=(r,g,b)=>kind==='blue'?b>140&&b-r>55&&b-g>45&&g-r>12:kind==='dark'?Math.max(r,g,b)<65:Math.min(r,g,b)>247;
+ for(let kind of ['blue','blueCore','dark','light']){
+  const match=(r,g,b)=>kind==='blueCore'?Math.hypot(r-20,g-110,b-245)<32:kind==='blue'?b>140&&b-r>55&&b-g>45&&g-r>12:kind==='dark'?Math.max(r,g,b)<65:Math.min(r,g,b)>247;
   const cells=new Uint8Array(w*h),seen=new Uint8Array(w*h),q=new Int32Array(w*h);
   for(let p=0;p<cells.length;p++){let i=4*p;if(d[i+3]>235&&match(d[i],d[i+1],d[i+2]))cells[p]=1}
   for(let p=0;p<cells.length;p++){if(!cells[p]||seen[p])continue;let l=w,r=0,t=h,b=0,n=0,end=1;q[0]=p;seen[p]=1;
@@ -37,15 +37,15 @@ function logoCandidates(image){
    const bw=r-l+1,bh=b-t+1;if(bh<10||bw/bh<.35||bw/bh>3.8||end<50||end/(bw*bh)<.28||end/(bw*bh)>.88)continue;
    const matchMask=mm=>{let agree=0,all=0;for(let y=0;y<mm.h;y++)for(let x=0;x<mm.w;x++){let alpha=mm.alpha[y*mm.w+x];if(alpha>30&&alpha<225)continue;let sx=l+Math.min(bw-1,Math.floor((x+.5)*bw/mm.w)),sy=t+Math.min(bh-1,Math.floor((y+.5)*bh/mm.h));if(!!cells[sy*w+sx]===(alpha>=225))agree++;all++}return agree/all};
    const score=matchMask(m),ratio=bw/bh,normal=ratio>=1.35&&ratio<=1.86;
-   if(normal&&score>.87){out.push({x:l,y:t,w:bw,h:bh,score,kind});continue}
-   if(!normal&&score>.94){out.push({x:l,y:t,w:bw,h:bh,score,kind,distorted:true,ratio});continue}
+   if(normal&&score>.87){out.push({x:l,y:t,w:bw,h:bh,score,kind:kind==='blueCore'?'blue':kind});continue}
+   if(!normal&&score>.94){out.push({x:l,y:t,w:bw,h:bh,score,kind:kind==='blueCore'?'blue':kind,distorted:true,ratio});continue}
    if(score>.55&&score<.94&&bw>=24&&bh>=16){
     let best=null;for(let mm of rotatedMasks()){if(Math.abs(ratio/mm.ratio-1)>.14)continue;let q=matchMask(mm);if(!best||q>best.score)best={angle:mm.angle,score:q}}
-    if(best&&best.score>.94&&best.score-score>.035)out.push({x:l,y:t,w:bw,h:bh,score:best.score,kind,rotated:true,angle:best.angle});
+    if(best&&best.score>(kind==='blueCore'?.92:.94)&&best.score-score>.035)out.push({x:l,y:t,w:bw,h:bh,score:best.score,kind:kind==='blueCore'?'blue':kind,rotated:true,angle:best.angle});
    }
   }
  }
- return out.sort((a,b)=>b.score-a.score).slice(0,12);
+ return out.sort((a,b)=>b.score-a.score).filter((q,i,a)=>!a.slice(0,i).some(p=>Math.abs(p.x-q.x)<Math.min(p.w,q.w)*.20&&Math.abs(p.y-q.y)<Math.min(p.h,q.h)*.20&&Math.abs(p.w/q.w-1)<.25&&Math.abs(p.h/q.h-1)<.25)).slice(0,12);
 }
 function measureCandidate(im,b){
  const {width:w,height:h,data:d}=im,word=logoMask(true);let full={x:b.x,y:b.y,w:b.w*1080/288.606,h:b.h},fg=[],bg=[],mark=[];
@@ -89,7 +89,7 @@ function auditLogos(r){
  const update=(id,n)=>{const i=r.findIndex(x=>x.id===id);if(i>=0)r[i]=n};
  if(!manualLogo){
   const ev='Reference-shaped W '+(worst.verified?'and aligned wordmark':'mark candidate')+'; nearest edge '+(worst.gap*scale).toFixed(1)+' '+unit+' · W height '+(worst.h*scale).toFixed(1)+' '+unit+' · '+ratio.toFixed(2)+'× ideal 1× spacing.'+(near.length?' Nearby contrasting region(s): '+near.map(n=>n.side+' '+n.ratio.toFixed(2)+'×').join(', ')+'. Verify interior clearspace.':'');
-  if(ratio<.95&&worst.verified)update('clear',measuredRule('clear',false,ev,'Move the full logo inward until all edges allow one W-height; inspect neighboring objects too.','Reference shape + page geometry; Webflow ideal clearance',clearance.filter(c=>c.gap/c.h<.95).map(c=>c.box)));
+  if(ratio<.90&&worst.verified)update('clear',measuredRule('clear',false,ev,'Move the full logo inward until all edges allow one W-height; inspect neighboring objects too.','Reference shape + page geometry; Webflow ideal clearance',clearance.filter(c=>c.gap/c.h<.90).map(c=>c.box)));
   else update('clear',reviewRule('clear',ev,'Confirm full lockup boundaries and one W-height around nearby elements.','Reference shape + page geometry',detected.map(c=>c.box)));
  }
  const bad=confirmed.filter(c=>Math.min(c.wordRatio,c.markRatio)<3);
